@@ -21,15 +21,15 @@ window.SITE_OVERRIDES = {
   products: {
     "p1": {
         "name": "Photo 1",
-        "price": 500
+        "price": 5000
     },
     "p2": {
         "name": "Photo 2",
-        "price": 500
+        "price": 5000
     },
     "p3": {
         "name": "Photo 3",
-        "price": 500
+        "price": 2500
     },
     "p4": {
         "name": "Photo 4",
@@ -37,7 +37,7 @@ window.SITE_OVERRIDES = {
     },
     "v1": {
         "name": "Full video",
-        "price": 500,
+        "price": 1050,
         "suffix": " \u2014 full video file"
     },
     "e01": {
@@ -112,7 +112,7 @@ window.SITE_OVERRIDES = {
     },
     "e15": {
         "name": "Bubble bath",
-        "price": 5000,
+        "price": 50000,
         "suffix": " \u2014 exclusive full-resolution file"
     },
     "e16": {
