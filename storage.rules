@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null && request.auth.token.email in ['drsika@drsika.example.com', 'superadmin@drsika.example.com'];
+    }
+    // Sold files: only the two admins can upload / delete; a member can read only after the Goddess confirmed their payment.
+    match /drops/{itemId}/{file} {
+      allow write: if isAdmin() && request.resource != null && request.resource.size < 2 * 1024 * 1024 * 1024
+                   && (request.resource.contentType.matches('video/.*') || request.resource.contentType.matches('image/.*'));
+      allow delete: if isAdmin();
+      allow read: if isAdmin() || (request.auth != null
+                   && firestore.exists(/databases/(default)/documents/grants/$(request.auth.uid + '_' + itemId)));
+    }
+  }
+}

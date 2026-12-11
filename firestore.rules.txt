@@ -1,0 +1,104 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- who is who (decided by the login e-mail, which only the two admins and the 100 members own) ----------
+    function signedIn() { return request.auth != null && request.auth.token.email != null; }
+    function isSuper()   { return signedIn() && request.auth.token.email == 'superadmin@drsika.example.com'; }
+    function isGoddess() { return signedIn() && request.auth.token.email == 'drsika@drsika.example.com'; }
+    function isAdmin()   { return isSuper() || isGoddess(); }
+    function isMember()  { return signedIn() && request.auth.token.email.matches('^member(0[0-9][0-9]|100)@drsika\\.example\\.com$'); }
+    function isMe(uid)   { return signedIn() && request.auth.uid == uid; }
+
+    // ---------- public comments & likes (unchanged from before) ----------
+    match /comments/{id} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasOnly(['name', 'text', 'ts'])
+                    && request.resource.data.name is string && request.resource.data.name.size() <= 24
+                    && request.resource.data.text is string && request.resource.data.text.size() > 0
+                    && request.resource.data.text.size() <= 280
+                    && request.resource.data.ts == request.time;
+      allow update, delete: if false;
+    }
+    match /likes/{id} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasOnly(['count']) && request.resource.data.count == 1;
+      allow update: if request.resource.data.keys().hasOnly(['count']) && request.resource.data.count >= 0
+                    && (request.resource.data.count == resource.data.count + 1 || request.resource.data.count == resource.data.count - 1);
+      allow delete: if false;
+    }
+
+    // ---------- wishlist progress: public read, admins write ----------
+    match /wishlist/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------- payment attempts (orders / tributes / gifts) ----------
+    // Anyone can log an attempt; members' attempts carry their uid. Only admins can read all or confirm payment.
+    match /intents/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.get('uid', '') == request.auth.uid);
+      allow update, delete: if isAdmin();
+      allow create: if request.resource.data.keys().hasOnly(['type', 'code', 'items', 'total', 'ts', 'uid', 'username'])
+                    && request.resource.data.type in ['order', 'tribute', 'gift']
+                    && request.resource.data.get('code', '').size() <= 12
+                    && request.resource.data.total is number && request.resource.data.total >= 0 && request.resource.data.total <= 1000000
+                    && request.resource.data.ts == request.time
+                    && (!('uid' in request.resource.data) || isMe(request.resource.data.uid));
+    }
+
+    // ---------- member directory (written by each member at login, read by admins) ----------
+    match /users/{uid} {
+      allow read: if isAdmin() || isMe(uid);
+      allow create, update: if isMe(uid) && (isMember() || isAdmin())
+                            && request.resource.data.keys().hasOnly(['username', 'role', 'lastLogin'])
+                            && request.resource.data.username == request.auth.token.email.split('@')[0];
+      allow delete: if false;
+    }
+
+    // ---------- private chat: one thread per member, visible to that member and the two admins ----------
+    match /chats/{uid} {
+      allow read: if isAdmin() || (isMember() && isMe(uid));
+      allow create, update: if isAdmin()
+                            || (isMember() && isMe(uid)
+                                && request.resource.data.keys().hasOnly(['username', 'last', 'lastTs', 'unreadAdmin', 'unreadMember'])
+                                && request.resource.data.get('username', '') == request.auth.token.email.split('@')[0]);
+      allow delete: if false;
+
+      match /messages/{mid} {
+        allow read: if isAdmin() || (isMember() && isMe(uid));
+        allow create: if request.resource.data.keys().hasOnly(['from', 'text', 'ts'])
+                      && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 1000
+                      && request.resource.data.ts == request.time
+                      && ( (isMember() && isMe(uid) && request.resource.data.from == 'member')
+                        || (isGoddess() && request.resource.data.from == 'goddess')
+                        || (isSuper() && request.resource.data.from == 'admin') );
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------- drops for sale ----------
+    // Public part: title, price, blurred 36px thumbnail. Anyone can see it, only admins can change it.
+    match /drops/{id} {
+      allow read: if true;
+      allow create: if isAdmin() && request.resource.data.keys().hasOnly(['title', 'price', 'kind', 'thumb', 'ts', 'by'])
+                    && request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 80
+                    && request.resource.data.price is number && request.resource.data.price >= 1 && request.resource.data.price <= 1000000
+                    && request.resource.data.kind in ['video', 'photo']
+                    && request.resource.data.thumb is string && request.resource.data.thumb.size() <= 20000;
+      allow update: if isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'price'])
+                    && request.resource.data.title.size() <= 80 && request.resource.data.price >= 1 && request.resource.data.price <= 1000000;
+      allow delete: if isAdmin();
+    }
+    // Private part: where the real file lives. Only admins and members who were granted access can read it.
+    match /drops_private/{id} {
+      allow read: if isAdmin() || (signedIn() && exists(/databases/$(database)/documents/grants/$(request.auth.uid + '_' + id)));
+      allow write: if isAdmin();
+    }
+    // A grant = "this member has paid for this drop". Only admins create them (by confirming a payment).
+    match /grants/{gid} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow write: if isAdmin();
+    }
+  }
+}

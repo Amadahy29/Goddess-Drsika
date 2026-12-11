@@ -3,6 +3,11 @@
    ========================================================================= */
 window.SITE_OVERRIDES = {
 
+  // MEMBERS: logins are usernames (member001 ... member100, plus the two admins). See SETUP-MEMBERS.md.
+  requireLogin: false,                          // true = hide the WHOLE site behind the login. false = public page, chat/unlocks need login
+  memberDomain: "drsika.example.com",           // internal e-mail domain behind usernames (leave as is; it is never used to send mail)
+  accounts: { superAdmin: "superadmin", goddess: "drsika" },   // the two admin usernames
+
   // PAYMENTS: UPI ID that receives tributes and photo-copy purchases (double-check every character).
   upi: { id: "Drsikagulwani123@okhdfcbank", name: "Goddess Drsika" },
   currency: "₹",
@@ -15,21 +20,23 @@ window.SITE_OVERRIDES = {
     authDomain: "goddess-drsika.firebaseapp.com",
     projectId: "goddess-drsika",
     appId: "1:764645563433:web:1307303d292abfc206d038"
+    // After you switch on Storage, copy its bucket name here if it is NOT goddess-drsika.firebasestorage.app, e.g.
+    // , storageBucket: "goddess-drsika.appspot.com"
   },
 
   // PRICES (in rupees) for the 4 photo copies (p1-p4) and the full video (v1) - these are PLACEHOLDERS, set the real prices.
   products: {
     "p1": {
         "name": "Photo 1",
-        "price": 5000
+        "price": 500
     },
     "p2": {
         "name": "Photo 2",
-        "price": 5000
+        "price": 500
     },
     "p3": {
         "name": "Photo 3",
-        "price": 2500
+        "price": 500
     },
     "p4": {
         "name": "Photo 4",
@@ -37,7 +44,7 @@ window.SITE_OVERRIDES = {
     },
     "v1": {
         "name": "Full video",
-        "price": 1050,
+        "price": 500,
         "suffix": " \u2014 full video file"
     },
     "e01": {
@@ -112,7 +119,7 @@ window.SITE_OVERRIDES = {
     },
     "e15": {
         "name": "Bubble bath",
-        "price": 50000,
+        "price": 5000,
         "suffix": " \u2014 exclusive full-resolution file"
     },
     "e16": {

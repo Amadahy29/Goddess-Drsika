@@ -1,0 +1,507 @@
+/* =========================================================================
+   members.js — logins, Member Lounge, chat with Drsika, drop studio, orders, unlocks.
+   Loaded after the main script; the main script calls GDMembers.init(GD) once Firebase is ready.
+   ========================================================================= */
+(function () {
+  'use strict';
+
+  // Hide the whole page right away when the site is configured as "members only".
+  try { if (window.SITE_OVERRIDES && window.SITE_OVERRIDES.requireLogin) document.documentElement.classList.add('gd-locked'); } catch (e) {}
+
+  let GD, CFG, Live, fb;
+  let user = null, role = 'none', username = '';
+  const drops = {};            // id -> public drop doc
+  let grants = {};             // itemId -> true (this member's unlocked drops)
+  let tab = null, unsubs = [], bgUnsubs = [], repaintStudio = null;
+  const PH = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="48"><rect width="36" height="48" fill="#15161d"/><circle cx="18" cy="24" r="9" fill="#AA8518"/></svg>');
+
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  function el(tag, cls, txt) { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
+  const isAdmin = () => role === 'super' || role === 'goddess';
+  const domain = () => CFG.memberDomain || 'drsika.example.com';
+  const toEmail = (u) => String(u).trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') + '@' + domain();
+  const userOf = (email) => String(email || '').split('@')[0];
+  function roleOf(u) {
+    const a = CFG.accounts || {};
+    if (u === a.superAdmin) return 'super';
+    if (u === a.goddess) return 'goddess';
+    if (/^member\d{3}$/.test(u)) return 'member';
+    return 'none';
+  }
+  const roleLabel = () => ({ super: 'Super Admin', goddess: 'Goddess', member: 'Member' }[role] || '');
+  const ts = () => fb.firestore.FieldValue.serverTimestamp();
+  function when(t) {
+    if (!t) return '';
+    const d = t.toDate ? t.toDate() : new Date(t); const now = new Date();
+    const same = d.toDateString() === now.toDateString();
+    return same ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const loadScript = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+  const safeName = (n) => String(n).replace(/[^\w.-]+/g, '_').slice(-80);
+  const fmtSize = (b) => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+
+  /* ====================================================================== Hero video */
+  function heroVideo() {
+    const v = $('#hero-video'); if (!v) return;
+    const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) { v.removeAttribute('autoplay'); v.pause(); return; }
+    const go = () => { const p = v.play(); if (p && p.catch) p.catch(() => {}); };
+    go();
+    document.addEventListener('visibilitychange', () => { document.hidden ? v.pause() : go(); });
+    if ('IntersectionObserver' in window) new IntersectionObserver((e) => { e[0].isIntersecting ? go() : v.pause(); }, { threshold: 0.05 }).observe(v);
+  }
+
+  /* ====================================================================== DOM shells */
+  function buildShells() {
+    const login = el('div', 'gd-overlay hidden'); login.id = 'gd-login'; login.setAttribute('role', 'dialog'); login.setAttribute('aria-modal', 'true'); login.setAttribute('aria-labelledby', 'gd-login-title');
+    login.innerHTML = '<form class="gd-card" id="gd-login-form" autocomplete="on" novalidate>' +
+      '<div style="text-align:center"><div style="width:56px;height:56px;margin:0 auto 10px;border-radius:50%;border:1px solid rgba(212,175,55,.6);display:flex;align-items:center;justify-content:center;color:#E6C65B"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h18l-1.5-9-4.5 4-3-7-3 7-4.5-4z"/></svg></div>' +
+      '<h2 id="gd-login-title" class="gd-title" style="font-size:20px">MEMBER LOGIN</h2><p class="gd-sub" style="margin-top:6px">Enter your username and password to chat with the Goddess and open your unlocked content.</p></div>' +
+      '<label class="gd-label" for="gd-user">Username</label><input id="gd-user" class="gd-field" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="e.g. member007" required>' +
+      '<label class="gd-label" for="gd-pass">Password</label><div style="position:relative"><input id="gd-pass" class="gd-field" name="password" type="password" autocomplete="current-password" required style="padding-right:64px"><button type="button" id="gd-show" class="gd-btn gd-sm" style="position:absolute;right:6px;top:12px;border:0">Show</button></div>' +
+      '<div class="gd-err" id="gd-login-err" role="alert"></div>' +
+      '<button type="submit" class="gd-btn gd-gold" id="gd-login-go" style="width:100%;padding:13px">Enter</button>' +
+      '<button type="button" id="gd-login-cancel" class="gd-btn gd-sm" style="width:100%;margin-top:10px;border:0;color:#9ca3af">Not now</button>' +
+      '<p class="gd-sub" style="text-align:center;margin-top:12px">Access is by invitation only. Need a login? Message <a href="https://x.com/GoddessDrsikaa" target="_blank" rel="noopener noreferrer" style="color:#E6C65B;text-decoration:underline">@GoddessDrsikaa</a>.</p></form>';
+    document.body.appendChild(login);
+
+    const lounge = el('div', 'gd-overlay hidden'); lounge.id = 'gd-lounge'; lounge.setAttribute('role', 'dialog'); lounge.setAttribute('aria-modal', 'true'); lounge.setAttribute('aria-label', 'Member Lounge');
+    lounge.innerHTML = '<div class="gd-sheet"><header class="gd-head"><div><div class="gd-title">MEMBER LOUNGE</div><div class="gd-sub"><span id="gd-who"></span><span class="gd-role" id="gd-role"></span></div></div>' +
+      '<div style="display:flex;gap:8px;align-items:center"><button type="button" class="gd-btn gd-sm" id="gd-logout">Log out</button><button type="button" class="gd-icon-btn" id="gd-close" aria-label="Close lounge">&times;</button></div></header>' +
+      '<div class="gd-tabs" id="gd-tabs" role="tablist"></div><div class="gd-body" id="gd-body"></div></div>';
+    document.body.appendChild(lounge);
+
+    const viewer = el('div', 'gd-overlay hidden'); viewer.id = 'gd-viewer'; viewer.innerHTML = '<div class="gd-viewer-box" id="gd-viewer-box"></div>';
+    document.body.appendChild(viewer);
+    viewer.addEventListener('click', (e) => { if (e.target === viewer) closeViewer(); });
+
+    $('#gd-close').onclick = closeLounge;
+    $('#gd-logout').onclick = () => { Live.auth.signOut().then(() => GD.toast('Logged out.')); };
+    $('#gd-show').onclick = () => { const p = $('#gd-pass'); const sh = p.type === 'password'; p.type = sh ? 'text' : 'password'; $('#gd-show').textContent = sh ? 'Hide' : 'Show'; };
+    $('#gd-login-cancel').onclick = closeLogin;
+    $('#gd-login-form').addEventListener('submit', doLogin);
+    login.addEventListener('click', (e) => { if (e.target === login && !CFG.requireLogin) closeLogin(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!$('#gd-viewer').classList.contains('hidden')) closeViewer();
+      else if (!$('#gd-login').classList.contains('hidden') && !(CFG.requireLogin && !user)) closeLogin();
+      else if (!$('#gd-lounge').classList.contains('hidden')) closeLounge();
+    });
+    $$('[data-open-lounge]').forEach((b) => b.addEventListener('click', () => openLounge()));
+  }
+  const show = (id) => { $(id).classList.remove('hidden'); document.body.classList.add('gd-noscroll'); };
+  const hide = (id) => { $(id).classList.add('hidden'); if ($$('.gd-overlay').every((o) => o.classList.contains('hidden'))) document.body.classList.remove('gd-noscroll'); };
+
+  /* ====================================================================== Login */
+  function openLogin(msg) {
+    const lg = $('#gd-login'); lg.classList.toggle('gd-solid', !!(CFG.requireLogin && !user));
+    $('#gd-login-cancel').classList.toggle('hidden', !!(CFG.requireLogin && !user));
+    $('#gd-login-err').textContent = msg || '';
+    show('#gd-login'); setTimeout(() => { try { $('#gd-user').focus(); } catch (e) {} }, 50);
+  }
+  function closeLogin() { hide('#gd-login'); }
+  const AUTH_ERR = {
+    'auth/invalid-credential': 'Wrong username or password.', 'auth/wrong-password': 'Wrong username or password.', 'auth/user-not-found': 'Wrong username or password.', 'auth/invalid-email': 'Wrong username or password.',
+    'auth/too-many-requests': 'Too many attempts. Please wait a few minutes and try again.', 'auth/network-request-failed': 'No connection. Check your internet and try again.',
+    'auth/operation-not-allowed': 'Login is not switched on yet: enable Email/Password sign-in in Firebase (see SETUP-MEMBERS.md).', 'auth/user-disabled': 'This login has been disabled.'
+  };
+  async function doLogin(e) {
+    e.preventDefault();
+    const u = $('#gd-user').value.trim().toLowerCase(), p = $('#gd-pass').value, err = $('#gd-login-err'), btn = $('#gd-login-go');
+    if (!Live.ready || !Live.auth) { err.textContent = 'Login service is unreachable right now. Please try again shortly.'; return; }
+    if (!u || !p) { err.textContent = 'Enter your username and password.'; return; }
+    err.textContent = ''; btn.disabled = true; btn.textContent = 'Checking…';
+    try { await Live.auth.signInWithEmailAndPassword(toEmail(u), p); $('#gd-pass').value = ''; }
+    catch (ex) { err.textContent = AUTH_ERR[ex && ex.code] || 'Could not log in. Please try again.'; }
+    btn.disabled = false; btn.textContent = 'Enter';
+  }
+
+  /* ====================================================================== Auth state */
+  function stopBg() { bgUnsubs.forEach((f) => { try { f(); } catch (e) {} }); bgUnsubs = []; }
+  function onAuth(u) {
+    stopUnsubs(); stopBg(); grants = {};
+    if (u) {
+      const name = userOf(u.email), r = roleOf(name);
+      if (r === 'none') { Live.auth.signOut(); return; }       // not one of ours (someone signed up through the API): refuse
+      user = u; username = name; role = r;
+      try { Live.db.collection('users').doc(u.uid).set({ username: name, role: r, lastLogin: ts() }, { merge: true }).catch(() => {}); } catch (e) {}
+      if (r === 'member') {
+        bgUnsubs.push(Live.db.collection('chats').doc(u.uid).onSnapshot((d) => setBadge(!!(d.exists && d.data().unreadMember && $('#gd-lounge').classList.contains('hidden')))));
+        bgUnsubs.push(Live.db.collection('grants').where('uid', '==', u.uid).onSnapshot((s) => { grants = {}; s.forEach((g) => (grants[g.data().itemId] = true)); renderDrops(); if (tab === 'unlocked') render(); }));
+      } else {
+        bgUnsubs.push(Live.db.collection('chats').where('unreadAdmin', '==', true).onSnapshot((s) => setBadge(!s.empty && $('#gd-lounge').classList.contains('hidden'))));
+      }
+      document.documentElement.classList.remove('gd-locked'); closeLogin();
+      if ($('#gd-lounge').classList.contains('hidden') && wasLoginAttempt) { wasLoginAttempt = false; GD.toast('Welcome, ' + name + '.'); openLounge(); }
+      else if (!$('#gd-lounge').classList.contains('hidden')) buildLounge();
+    } else {
+      user = null; username = ''; role = 'none'; setBadge(false); closeLounge(); renderDrops();
+      if (CFG.requireLogin) openLogin();
+    }
+    labels();
+  }
+  let wasLoginAttempt = false;
+  function labels() {
+    const t = user ? (isAdmin() ? 'Admin' : 'Lounge') : 'Member Login';
+    $$('[data-lounge-label]').forEach((n) => { n.textContent = n.closest('#mobile-bar') ? (user ? 'Chat' : 'Login') : (n.closest('#login-btn') ? (user ? username : 'Login') : t); });
+  }
+  function setBadge(on) { const b = $('#lounge-badge'); if (b) b.classList.toggle('hidden', !on); }
+
+  /* ====================================================================== Lounge */
+  function openLounge(which) {
+    if (!user) { wasLoginAttempt = true; openLogin(); return; }
+    buildLounge(which); show('#gd-lounge'); setBadge(false);
+  }
+  function closeLounge() { stopUnsubs(); hide('#gd-lounge'); }
+  function stopUnsubs() { unsubs.forEach((f) => { try { f(); } catch (e) {} }); unsubs = []; }
+  function tabsFor() {
+    return isAdmin()
+      ? [['inbox', 'Inbox'], ['studio', 'Drop Studio'], ['orders', 'Orders']].concat(role === 'super' ? [['control', 'Control']] : [])
+      : [['chat', 'Chat with Drsika'], ['unlocked', 'My Unlocked'], ['orders', 'My Orders']];
+  }
+  function buildLounge(which) {
+    $('#gd-who').textContent = username; $('#gd-role').textContent = roleLabel();
+    const tabs = tabsFor(), box = $('#gd-tabs'); box.innerHTML = '';
+    tabs.forEach(([id, label]) => { const b = el('button', 'gd-tab', label); b.type = 'button'; b.setAttribute('role', 'tab'); b.dataset.tab = id; b.onclick = () => { tab = id; render(); }; box.appendChild(b); });
+    tab = (which && tabs.some((t) => t[0] === which)) ? which : tabs[0][0]; render();
+  }
+  function render() {
+    stopUnsubs(); repaintStudio = null;
+    $$('#gd-tabs .gd-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
+    const body = $('#gd-body'); body.innerHTML = ''; body.className = 'gd-body'; body.scrollTop = 0;
+    ({ chat: viewChat, unlocked: viewUnlocked, orders: viewOrders, inbox: viewInbox, studio: viewStudio, control: viewControl }[tab] || (() => {}))(body);
+  }
+
+  /* ====================================================================== Chat bubbles */
+  function bubble(m, mine) {
+    const b = el('div', 'gd-msg ' + (mine ? 'out' : 'in'));
+    const who = m.from === 'goddess' ? 'Goddess Drsika' : m.from === 'admin' ? 'Admin' : null;
+    if (who && !mine) b.appendChild(el('span', 'gd-who', who));
+    b.appendChild(document.createTextNode(m.text));
+    b.appendChild(el('small', '', when(m.ts)));
+    return b;
+  }
+  function paintMsgs(list, snap, mineFn) {
+    const stick = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    list.innerHTML = '';
+    if (snap.empty) list.appendChild(el('div', 'gd-empty', 'No messages yet.'));
+    snap.forEach((d) => { const m = d.data({ serverTimestamps: 'estimate' }); list.appendChild(bubble(m, mineFn(m))); });
+    if (stick || snap.metadata.hasPendingWrites) list.scrollTop = list.scrollHeight;
+  }
+  function composer(onSend, placeholder) {
+    const f = el('form', 'gd-compose'); const t = el('textarea'); t.rows = 1; t.maxLength = 1000; t.placeholder = placeholder; t.setAttribute('aria-label', 'Message');
+    const b = el('button', 'gd-btn gd-gold', 'Send'); b.type = 'submit'; f.append(t, b);
+    let last = 0;
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault(); const text = t.value.trim(); if (!text) return;
+      if (Date.now() - last < 1200) return; last = Date.now(); b.disabled = true;
+      try { await onSend(text); t.value = ''; t.style.height = 'auto'; } catch (ex) { GD.toast('Message not sent. Try again.'); }
+      b.disabled = false; t.focus();
+    });
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); f.requestSubmit(); } });
+    t.addEventListener('input', () => { t.style.height = 'auto'; t.style.height = Math.min(120, t.scrollHeight) + 'px'; });
+    return f;
+  }
+
+  function viewChat(body) {
+    body.classList.add('gd-flush'); const uid = user.uid;
+    const wrap = el('div', 'gd-chat'); const note = el('div', 'gd-note', 'Private chat with Goddess Drsika. Be respectful: she replies when she can. Site admins can read this conversation.'); note.style.margin = '10px 12px 0';
+    const list = el('div', 'gd-msgs'); wrap.append(note, list);
+    const ref = Live.db.collection('chats').doc(uid);
+    wrap.appendChild(composer(async (text) => {
+      await ref.collection('messages').add({ from: 'member', text, ts: ts() });
+      await ref.set({ username, last: text.slice(0, 80), lastTs: ts(), unreadAdmin: true }, { merge: true });
+    }, 'Write to the Goddess…'));
+    body.appendChild(wrap);
+    unsubs.push(ref.collection('messages').orderBy('ts', 'asc').limitToLast(200).onSnapshot((s) => {
+      paintMsgs(list, s, (m) => m.from === 'member');
+      if (s.size) ref.set({ unreadMember: false }, { merge: true }).catch(() => {});
+    }, () => { list.innerHTML = ''; list.appendChild(el('div', 'gd-empty', 'Chat is unavailable right now.')); }));
+  }
+
+  /* ---------- Admin inbox ---------- */
+  function viewInbox(body) {
+    body.classList.add('gd-flush');
+    const split = el('div', 'gd-split'); const list = el('div', 'gd-list'); const pane = el('div', 'gd-pane'); split.append(list, pane); body.appendChild(split);
+    let sel = null, threadUnsub = null;
+    const emptyPane = () => { pane.innerHTML = ''; pane.appendChild(el('div', 'gd-empty', 'Pick a member on the left to read and reply.')); };
+    emptyPane();
+    function open(uid, name) {
+      sel = uid; split.classList.add('gd-open'); if (threadUnsub) threadUnsub(); pane.innerHTML = '';
+      const back = el('button', 'gd-btn gd-sm gd-back', '← All chats'); back.type = 'button'; back.onclick = () => { split.classList.remove('gd-open'); sel = null; if (threadUnsub) threadUnsub(); emptyPane(); paintRows(); };
+      const head = el('div', 'gd-note', 'Chatting with ' + name); head.style.margin = '10px 12px 0';
+      const msgs = el('div', 'gd-msgs'); const ref = Live.db.collection('chats').doc(uid);
+      const form = composer(async (text) => {
+        await ref.collection('messages').add({ from: role === 'goddess' ? 'goddess' : 'admin', text, ts: ts() });
+        await ref.set({ last: (role === 'goddess' ? '' : 'Admin: ') + text.slice(0, 70), lastTs: ts(), unreadAdmin: false, unreadMember: true }, { merge: true });
+      }, role === 'goddess' ? 'Reply as Goddess Drsika…' : 'Reply as Admin…');
+      pane.append(back, head, msgs, form);
+      threadUnsub = ref.collection('messages').orderBy('ts', 'asc').limitToLast(200).onSnapshot((s) => { paintMsgs(msgs, s, (m) => m.from !== 'member'); ref.set({ unreadAdmin: false }, { merge: true }).catch(() => {}); });
+      paintRows();
+    }
+    unsubs.push(() => { if (threadUnsub) threadUnsub(); });
+    let rows = [];
+    function paintRows() {
+      list.innerHTML = '';
+      if (!rows.length) { list.appendChild(el('div', 'gd-empty', 'No conversations yet. They appear here when a member writes.')); return; }
+      rows.forEach((r) => {
+        const b = el('button', 'gd-row' + (r.id === sel ? ' on' : '')); b.type = 'button';
+        b.append(el('b', '', r.username || r.id.slice(0, 6)), el('span', '', r.last || ''), el('span', '', when(r.lastTs)));
+        if (r.unreadAdmin && r.id !== sel) b.appendChild(el('i', 'gd-dot'));
+        b.onclick = () => open(r.id, r.username || 'member'); list.appendChild(b);
+      });
+    }
+    unsubs.push(Live.db.collection('chats').orderBy('lastTs', 'desc').limit(150).onSnapshot((s) => { rows = s.docs.map((d) => Object.assign({ id: d.id }, d.data({ serverTimestamps: 'estimate' }))); paintRows(); }));
+  }
+
+  /* ====================================================================== Drops: public vault grid */
+  function registerDrop(id, d) {
+    drops[id] = d; GD.P[id] = { name: d.title, price: Number(d.price) || 0, suffix: ' — exclusive ' + (d.kind === 'video' ? 'video' : 'photo') + ' file' };
+  }
+  function renderDrops() {
+    const grid = $('#drops-grid'); if (!grid) return; const ids = Object.keys(drops).sort((a, b) => ((drops[b].ts && drops[b].ts.seconds) || 9e9) - ((drops[a].ts && drops[a].ts.seconds) || 9e9));
+    grid.innerHTML = ''; $('#drops').classList.toggle('hidden', !ids.length);
+    ['#nav-drops', '#mnav-drops'].forEach((s) => { const n = $(s); if (n) { n.classList.toggle('hidden', !ids.length); if (s === '#mnav-drops' && ids.length) n.classList.add('block'); } });
+    ids.forEach((id) => {
+      const d = drops[id], mine = !!grants[id] || isAdmin();
+      const card = el('div', 'glass-panel rounded-2xl overflow-hidden flex flex-col');
+      const top = el('div', 'relative aspect-[3/4] bg-black overflow-hidden');
+      const img = el('img', 'w-full h-full object-cover' + (mine && !isAdmin() ? '' : ' gd-blur')); img.src = d.thumb || PH; img.alt = 'Locked drop (blurred preview)'; img.setAttribute('data-img', id); img.loading = 'lazy'; top.appendChild(img);
+      if (!mine) { const lk = el('div', 'absolute inset-0 flex items-center justify-center pointer-events-none'); lk.innerHTML = '<svg viewBox="0 0 24 24" class="w-10 h-10 text-white/90 drop-shadow-lg" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'; top.appendChild(lk); }
+      const pr = el('span', 'absolute top-2 left-2 px-2.5 py-1 rounded-full bg-black/70 border border-gold-500/50 text-gold-300 text-xs font-bold', GD.money(d.price)); top.appendChild(pr);
+      top.appendChild(el('span', 'absolute top-2 right-2 px-2 py-1 rounded-full bg-black/60 text-[10px] text-gray-300 uppercase tracking-wider', d.kind === 'video' ? 'Video' : 'Photo'));
+      const like = el('button', 'like-btn absolute bottom-2 right-2'); like.type = 'button'; like.setAttribute('data-like', id); like.setAttribute('aria-label', 'Like'); like.onclick = () => GD.like(id);
+      like.innerHTML = '<svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg><span class="n">0</span>'; top.appendChild(like);
+      card.appendChild(top);
+      card.appendChild(el('div', 'px-3 pt-3 text-xs text-gray-300 min-h-[2.25rem]', d.title));
+      const btn = el('button', 'm-3 py-2.5 rounded-xl bg-gradient-to-r from-gold-500 via-gold-400 to-gold-600 text-black font-bold font-royal uppercase tracking-wider text-[11px]'); btn.type = 'button';
+      if (mine) { btn.textContent = isAdmin() ? 'Preview ▶' : 'Open ▶'; btn.onclick = () => openDrop(id); }
+      else { btn.setAttribute('data-add', id); btn.setAttribute('data-label', 'Unlock'); btn.textContent = 'Unlock'; btn.onclick = () => GD.toggle(id); }
+      card.appendChild(btn); grid.appendChild(card);
+      GD.renderLike(id, GD.counts[id] || 0);
+    });
+    GD.renderCart();
+  }
+  function startDrops() {
+    Live.db.collection('drops').orderBy('ts', 'desc').limit(80).onSnapshot((s) => {
+      Object.keys(drops).forEach((k) => { delete drops[k]; delete GD.P[k]; });
+      s.forEach((d) => registerDrop(d.id, d.data({ serverTimestamps: 'estimate' })));
+      renderDrops(); if (repaintStudio) repaintStudio(); if (tab === 'unlocked') render();
+    }, (e) => console.warn('drops', e));
+  }
+
+  /* ---------- open / view an unlocked drop ---------- */
+  async function storageRef(path) {
+    if (!fb.storage) await loadScript('https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js');
+    const fc = CFG.firebase || {};
+    const st = fc.storageBucket ? fb.storage() : fb.storage('gs://' + fc.projectId + '.firebasestorage.app');
+    return st.ref(path);
+  }
+  async function openDrop(id) {
+    const d = drops[id]; if (!d) return;
+    const box = $('#gd-viewer-box'); box.innerHTML = ''; box.appendChild(el('div', 'gd-note', 'Opening…')); show('#gd-viewer');
+    try {
+      const priv = await Live.db.collection('drops_private').doc(id).get(); if (!priv.exists) throw new Error('missing');
+      const p = priv.data(); const url = p.url || await (await storageRef(p.path)).getDownloadURL();
+      box.innerHTML = '';
+      if (p.url && !/\.(mp4|webm|mov|m4v|jpe?g|png|webp|gif)(\?|$)/i.test(p.url)) {
+        box.appendChild(el('div', 'gd-note', d.title + ' is hosted at an external link.'));
+      } else if (d.kind === 'video') { const v = document.createElement('video'); v.src = url; v.controls = true; v.autoplay = true; v.playsInline = true; v.setAttribute('controlsList', 'nodownload'); box.appendChild(v); }
+      else { const i = document.createElement('img'); i.src = url; i.alt = d.title; box.appendChild(i); }
+      const row = el('div', ''); row.style.cssText = 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap';
+      const a = el('a', 'gd-btn gd-gold', 'Open / Download'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.download = p.name || '';
+      const c = el('button', 'gd-btn', 'Close'); c.type = 'button'; c.onclick = closeViewer; row.append(a, c); box.appendChild(row);
+    } catch (e) { box.innerHTML = ''; box.appendChild(el('div', 'gd-note', 'This file could not be opened. If you just paid, wait for the Goddess to confirm your payment.')); const c = el('button', 'gd-btn', 'Close'); c.type = 'button'; c.onclick = closeViewer; box.appendChild(c); }
+  }
+  function closeViewer() { const b = $('#gd-viewer-box'); $$('video', b).forEach((v) => v.pause()); b.innerHTML = ''; hide('#gd-viewer'); }
+
+  /* ====================================================================== Member: unlocked + orders */
+  function viewUnlocked(body) {
+    const ids = Object.keys(grants).filter((id) => drops[id]);
+    if (!ids.length) { body.appendChild(el('div', 'gd-empty', 'Nothing unlocked yet. Buy a drop from the vault, pay by UPI, and it appears here once the Goddess confirms your payment.')); return; }
+    ids.forEach((id) => {
+      const d = drops[id], row = el('div', 'gd-item'); const im = el('img', 'gd-thumb gd-blur'); im.src = d.thumb || PH; im.alt = '';
+      const mid = el('div', 'gd-mid'); mid.append(el('b', '', d.title), el('span', '', (d.kind === 'video' ? 'Video' : 'Photo') + ' · unlocked'));
+      const b = el('button', 'gd-btn gd-gold gd-sm', 'Open'); b.type = 'button'; b.onclick = () => openDrop(id); row.append(im, mid, b); body.appendChild(row);
+    });
+  }
+  const itemName = (id) => (GD.P[id] && GD.P[id].name) || id;
+  function viewOrders(body) {
+    const admin = isAdmin(); let all = [], filter = 'pending';
+    const stats = el('div', 'gd-stats'), chips = el('div', 'gd-chips'), list = el('div');
+    if (admin) body.append(stats);
+    body.append(chips, list);
+    if (admin) body.appendChild(el('div', 'gd-note', 'UPI cannot tell the website that money arrived. Rows are payment attempts. Check your UPI app or bank, then tap “Confirm”. Confirming unlocks the member’s drops and counts the row in the totals above.'));
+    const q = admin ? Live.db.collection('intents').orderBy('ts', 'desc').limit(200) : Live.db.collection('intents').where('uid', '==', user.uid);
+    function paint() {
+      chips.innerHTML = ''; [['pending', 'Awaiting'], ['paid', 'Confirmed'], ['all', 'All']].forEach(([k, l]) => { const c = el('button', 'gd-chip' + (filter === k ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { filter = k; paint(); }; chips.appendChild(c); });
+      if (admin) { const sum = (f) => all.filter(f).reduce((s, o) => s + (Number(o.total) || 0), 0); stats.innerHTML = ''; [['Confirmed', GD.money(sum((o) => o.status === 'paid'))], ['Awaiting', GD.money(sum((o) => o.status !== 'paid'))], ['Attempts', String(all.length)]].forEach(([k, v]) => { const s = el('div', 'gd-stat'); s.append(el('small', '', k), el('b', '', v)); stats.appendChild(s); }); }
+      const rows = all.filter((o) => filter === 'all' || (filter === 'paid') === (o.status === 'paid'));
+      list.innerHTML = ''; if (!rows.length) { list.appendChild(el('div', 'gd-empty', 'Nothing here.')); return; }
+      rows.forEach((o) => {
+        const row = el('div', 'gd-item'); row.style.flexWrap = 'wrap'; const mid = el('div', 'gd-mid');
+        const names = (o.items || []).map(itemName).join(', ');
+        mid.append(el('b', '', (o.code || o.id) + ' · ' + GD.money(o.total || 0)), el('span', '', [o.type, admin ? (o.username || 'guest') : '', names, when(o.ts)].filter(Boolean).join(' · ')));
+        const st = el('span', 'gd-pill ' + (o.status === 'paid' ? 'ok' : 'wait'), o.status === 'paid' ? 'Confirmed' : 'Awaiting'); row.append(mid, st);
+        if (admin) {
+          const b = el('button', 'gd-btn gd-sm ' + (o.status === 'paid' ? '' : 'gd-gold'), o.status === 'paid' ? 'Undo' : 'Confirm'); b.type = 'button'; b.onclick = async () => { b.disabled = true; try { await setPaid(o, o.status !== 'paid'); } catch (e) { GD.toast('Could not update.'); b.disabled = false; } }; row.appendChild(b);
+        }
+        list.appendChild(row);
+      });
+    }
+    unsubs.push(q.onSnapshot((s) => { all = s.docs.map((d) => Object.assign({ id: d.id }, d.data({ serverTimestamps: 'estimate' }))); all.sort((a, b) => (b.ts && b.ts.seconds || 0) - (a.ts && a.ts.seconds || 0)); paint(); }, () => { list.innerHTML = ''; list.appendChild(el('div', 'gd-empty', 'Orders are unavailable right now.')); }));
+  }
+  async function setPaid(o, paid) {
+    const batch = Live.db.batch(); const ref = Live.db.collection('intents').doc(o.id);
+    batch.update(ref, paid ? { status: 'paid', paidAt: ts(), paidBy: username } : { status: 'pending', paidAt: fb.firestore.FieldValue.delete(), paidBy: fb.firestore.FieldValue.delete() });
+    if (o.uid) (o.items || []).filter((id) => drops[id]).forEach((id) => {
+      const g = Live.db.collection('grants').doc(o.uid + '_' + id);
+      paid ? batch.set(g, { uid: o.uid, itemId: id, code: o.code || '', ts: ts() }) : batch.delete(g);
+    });
+    await batch.commit(); GD.toast(paid ? 'Confirmed' + (o.uid ? ' · drops unlocked' : '') : 'Reverted');
+  }
+
+  /* ====================================================================== Drop Studio (drag & drop) */
+  function makeThumb(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file), done = (v) => { URL.revokeObjectURL(url); resolve(v); };
+      const draw = (src, w, h) => { try { const tw = 36, th = Math.max(8, Math.round(tw * h / w)); const c = document.createElement('canvas'); c.width = tw; c.height = th; c.getContext('2d').drawImage(src, 0, 0, tw, th); done(c.toDataURL('image/jpeg', 0.6)); } catch (e) { done(''); } };
+      if (file.type.startsWith('video/')) {
+        const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url; let fin = false;
+        const bail = setTimeout(() => { if (!fin) { fin = true; done(''); } }, 12000);
+        v.onloadeddata = () => { try { v.currentTime = Math.min(1, (v.duration || 2) * 0.1); } catch (e) {} };
+        v.onseeked = () => { if (fin) return; fin = true; clearTimeout(bail); draw(v, v.videoWidth || 36, v.videoHeight || 48); };
+        v.onerror = () => { if (!fin) { fin = true; clearTimeout(bail); done(''); } };
+      } else { const i = new Image(); i.onload = () => draw(i, i.naturalWidth, i.naturalHeight); i.onerror = () => done(''); i.src = url; }
+    });
+  }
+  function viewStudio(body) {
+    body.appendChild(el('div', 'gd-h', 'Drop a file to sell it')); body.firstChild.style.marginTop = '0';
+    const zone = el('div', 'gd-drop'); zone.tabIndex = 0; zone.setAttribute('role', 'button'); zone.setAttribute('aria-label', 'Choose or drop video or photo files');
+    zone.innerHTML = '<svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><b>Drag &amp; drop videos or photos here</b><span>or tap to choose files · set a title and price · then Publish. It goes live in the vault instantly.</span>';
+    const input = document.createElement('input'); input.type = 'file'; input.accept = 'video/*,image/*'; input.multiple = true; input.hidden = true;
+    const drafts = el('div'); body.append(zone, input, drafts);
+    zone.onclick = () => input.click(); zone.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } };
+    ['dragenter', 'dragover'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove('over'); }));
+    zone.addEventListener('drop', (e) => addFiles(e.dataTransfer.files)); input.onchange = () => { addFiles(input.files); input.value = ''; };
+    const MAX = 2 * 1024 * 1024 * 1024;
+    function addFiles(fl) {
+      Array.from(fl || []).forEach((f) => {
+        if (!/^(video|image)\//.test(f.type)) return GD.toast('Skipped ' + f.name + ': only videos and photos.');
+        if (f.size > MAX) return GD.toast('Skipped ' + f.name + ': over 2 GB.');
+        draft(f);
+      });
+    }
+    function draft(file) {
+      const card = el('div', 'gd-draft'); const im = el('img'); im.alt = ''; im.src = PH; const col = el('div');
+      const g = el('div', 'gd-grid2'); const title = el('input', 'gd-field'); title.value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 80); title.placeholder = 'Title'; title.setAttribute('aria-label', 'Title'); title.style.marginTop = '0';
+      const price = el('input', 'gd-field'); price.type = 'number'; price.min = '1'; price.inputMode = 'numeric'; price.value = '500'; price.placeholder = '₹ price'; price.setAttribute('aria-label', 'Price in rupees'); price.style.marginTop = '0'; g.append(title, price);
+      const meta = el('div', 'gd-sub', file.name + ' · ' + fmtSize(file.size)); meta.style.margin = '8px 0';
+      const bar = el('div', 'gd-bar'); const fill = el('i'); bar.appendChild(fill); const msg = el('div', 'gd-sub'); msg.style.marginTop = '6px';
+      const acts = el('div'); acts.style.cssText = 'display:flex;gap:8px;margin-top:10px'; const pub = el('button', 'gd-btn gd-gold', 'Publish for ₹500'); pub.type = 'button'; const rm = el('button', 'gd-btn', 'Remove'); rm.type = 'button'; acts.append(pub, rm);
+      col.append(g, meta, bar, msg, acts); card.append(im, col); drafts.prepend(card);
+      let thumb = ''; const thumbP = makeThumb(file).then((t) => { thumb = t; if (t) im.src = t; });
+      price.oninput = () => { pub.textContent = 'Publish for ₹' + (Number(price.value) || 0); };
+      rm.onclick = () => card.remove();
+      pub.onclick = async () => {
+        const p = Math.round(Number(price.value)), t = title.value.trim();
+        if (!t) return GD.toast('Give it a title.'); if (!(p >= 1 && p <= 1000000)) return GD.toast('Enter a price in rupees.');
+        pub.disabled = rm.disabled = title.disabled = price.disabled = true; msg.textContent = 'Uploading…'; await thumbP;
+        const id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), path = 'drops/' + id + '/' + safeName(file.name);
+        try {
+          const ref = await storageRef(path); const task = ref.put(file, { contentType: file.type });
+          await new Promise((res, rej) => task.on('state_changed', (s) => { const pc = Math.round(s.bytesTransferred / s.totalBytes * 100); fill.style.width = pc + '%'; msg.textContent = 'Uploading… ' + pc + '%'; }, rej, res));
+          const batch = Live.db.batch();
+          batch.set(Live.db.collection('drops').doc(id), { title: t, price: p, kind: file.type.startsWith('video/') ? 'video' : 'photo', thumb, ts: ts(), by: username });
+          batch.set(Live.db.collection('drops_private').doc(id), { path, name: file.name, size: file.size, contentType: file.type });
+          await batch.commit(); fill.style.width = '100%'; msg.textContent = 'Live in the vault ✓'; pub.remove(); rm.textContent = 'Done'; rm.disabled = false; GD.toast('Published: ' + t);
+        } catch (e) {
+          console.warn(e); pub.disabled = rm.disabled = title.disabled = price.disabled = false;
+          msg.textContent = (e && /unauthorized|permission/i.test(e.code + e.message)) ? 'Not allowed: publish the storage rules (see SETUP-MEMBERS.md).' : (e && e.code === 'storage/retry-limit-exceeded') ? 'Connection too slow, try again.' : 'Upload failed: ' + ((e && e.code) || 'unknown error') + '. Is Firebase Storage switched on?';
+        }
+      };
+    }
+
+    body.appendChild(el('div', 'gd-h', 'Or add a drop by link'));
+    const lf = el('form'); lf.style.cssText = 'display:grid;grid-template-columns:1fr 110px;gap:8px';
+    const lt = el('input', 'gd-field'); lt.placeholder = 'Title'; lt.style.marginTop = '0'; const lp = el('input', 'gd-field'); lp.type = 'number'; lp.placeholder = '₹ price'; lp.style.marginTop = '0';
+    const lu = el('input', 'gd-field'); lu.type = 'url'; lu.placeholder = 'https:// link to the file (Drive, Mega, Dropbox…)'; lu.style.cssText = 'grid-column:1/-1;margin-top:0'; const lk = el('select', 'gd-field'); lk.style.cssText = 'margin-top:0'; lk.innerHTML = '<option value="video">Video</option><option value="photo">Photo</option>';
+    const lb = el('button', 'gd-btn gd-gold', 'Add drop'); lb.type = 'submit'; lf.append(lt, lp, lu, lk, lb); body.appendChild(lf);
+    lf.onsubmit = async (e) => {
+      e.preventDefault(); const p = Math.round(Number(lp.value)), t = lt.value.trim(); if (!t || !(p >= 1) || !/^https:\/\//i.test(lu.value.trim())) return GD.toast('Title, price and an https:// link are needed.');
+      const id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      try { const batch = Live.db.batch(); batch.set(Live.db.collection('drops').doc(id), { title: t, price: p, kind: lk.value, thumb: '', ts: ts(), by: username }); batch.set(Live.db.collection('drops_private').doc(id), { url: lu.value.trim() }); await batch.commit(); lf.reset(); GD.toast('Added: ' + t); } catch (ex) { GD.toast('Could not add that drop.'); }
+    };
+
+    body.appendChild(el('div', 'gd-h', 'Published drops'));
+    const pubList = el('div'); body.appendChild(pubList);
+    function paintPub() {
+      pubList.innerHTML = ''; const ids = Object.keys(drops).sort((a, b) => ((drops[b].ts && drops[b].ts.seconds) || 9e9) - ((drops[a].ts && drops[a].ts.seconds) || 9e9));
+      if (!ids.length) return pubList.appendChild(el('div', 'gd-empty', 'Nothing published yet. Drop a file above.'));
+      ids.forEach((id) => {
+        const d = drops[id], row = el('div', 'gd-item'); const im = el('img', 'gd-thumb'); im.src = d.thumb || PH; im.alt = ''; const mid = el('div', 'gd-mid'); mid.append(el('b', '', d.title), el('span', '', GD.money(d.price) + ' · ' + d.kind));
+        const ed = el('button', 'gd-btn gd-sm', 'Edit'); ed.type = 'button'; ed.onclick = async () => { const t = prompt('Title', d.title); if (t === null) return; const p = prompt('Price in ₹', d.price); if (p === null) return; const n = Math.round(Number(p)); if (!t.trim() || !(n >= 1)) return GD.toast('Invalid title or price.'); try { await Live.db.collection('drops').doc(id).update({ title: t.trim().slice(0, 80), price: n }); } catch (e) { GD.toast('Could not save.'); } };
+        const del = el('button', 'gd-btn gd-sm gd-danger', 'Delete'); del.type = 'button'; del.onclick = async () => { if (!confirm('Delete “' + d.title + '” from the vault? Members who already bought it lose access.')) return; try { const pv = await Live.db.collection('drops_private').doc(id).get(); const b = Live.db.batch(); b.delete(Live.db.collection('drops').doc(id)); b.delete(Live.db.collection('drops_private').doc(id)); await b.commit(); if (pv.exists && pv.data().path) { try { (await storageRef(pv.data().path)).delete(); } catch (e) {} } GD.toast('Deleted.'); } catch (e) { GD.toast('Could not delete.'); } };
+        row.append(im, mid, ed, del); pubList.appendChild(row);
+      });
+    }
+    paintPub(); repaintStudio = paintPub;
+  }
+
+  /* ====================================================================== Super-admin control */
+  function viewControl(body) {
+    body.appendChild(el('div', 'gd-h', 'Members who have logged in')); body.firstChild.style.marginTop = '0';
+    const ml = el('div'); body.appendChild(ml); let members = [];
+    const gSel = el('select', 'gd-field'); const gUser = el('select', 'gd-field');
+    function paintMembers() {
+      ml.innerHTML = ''; if (!members.length) ml.appendChild(el('div', 'gd-empty', 'Nobody has logged in yet.'));
+      members.forEach((m) => { const r = el('div', 'gd-item'); const mid = el('div', 'gd-mid'); mid.append(el('b', '', m.username), el('span', '', 'last login ' + when(m.lastLogin))); r.appendChild(mid); ml.appendChild(r); });
+      gUser.innerHTML = ''; members.forEach((m) => { const o = el('option', '', m.username); o.value = m.id; gUser.appendChild(o); });
+    }
+    unsubs.push(Live.db.collection('users').orderBy('username').limit(200).onSnapshot((s) => { members = s.docs.map((d) => Object.assign({ id: d.id }, d.data({ serverTimestamps: 'estimate' }))).filter((m) => m.role === 'member'); paintMembers(); }));
+    body.appendChild(el('div', 'gd-h', 'Manual unlock'));
+    body.appendChild(el('div', 'gd-note', 'Unlock a drop for a member without an order (gift, refund, mistake fix).'));
+    const gf = el('form'); gf.style.cssText = 'display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-top:8px'; gSel.style.marginTop = gUser.style.marginTop = '0';
+    Object.keys(drops).forEach((id) => { const o = el('option', '', drops[id].title); o.value = id; gSel.appendChild(o); });
+    const gb = el('button', 'gd-btn gd-gold', 'Unlock'); gb.type = 'submit'; gf.append(gUser, gSel, gb); body.appendChild(gf);
+    gf.onsubmit = async (e) => { e.preventDefault(); if (!gUser.value || !gSel.value) return; try { await Live.db.collection('grants').doc(gUser.value + '_' + gSel.value).set({ uid: gUser.value, itemId: gSel.value, code: 'MANUAL', ts: ts() }); GD.toast('Unlocked.'); } catch (ex) { GD.toast('Failed.'); } };
+
+    const wl = (CFG.wishlist || []).filter((i) => i && i.id);
+    if (wl.length) {
+      body.appendChild(el('div', 'gd-h', 'Wishlist progress (₹ received)'));
+      wl.forEach((it) => {
+        const r = el('div', 'gd-item'); const mid = el('div', 'gd-mid'); mid.append(el('b', '', it.name), el('span', '', 'target ' + GD.money(it.price)));
+        const inp = el('input', 'gd-field'); inp.type = 'number'; inp.min = '0'; inp.value = it.raised || 0; inp.style.cssText = 'width:110px;margin:0';
+        Live.db.collection('wishlist').doc(it.id).get().then((d) => { if (d.exists && d.data().raised != null) inp.value = d.data().raised; }).catch(() => {});
+        const sv = el('button', 'gd-btn gd-sm gd-gold', 'Save'); sv.type = 'button'; sv.onclick = async () => { try { await Live.db.collection('wishlist').doc(it.id).set({ raised: Math.max(0, Number(inp.value) || 0) }, { merge: true }); GD.toast('Saved.'); } catch (e) { GD.toast('Could not save.'); } };
+        r.append(mid, inp, sv); body.appendChild(r);
+      });
+    }
+  }
+
+  /* ====================================================================== public hooks used by the main script */
+  const API = {
+    init(gd) {
+      GD = gd; CFG = gd.CFG; Live = gd.Live; fb = window.firebase;
+      CFG.accounts = Object.assign({ superAdmin: 'superadmin', goddess: 'drsika' }, CFG.accounts || {});
+      buildShells(); heroVideo(); labels();
+      if (!Live.ready || !Live.auth) { if (CFG.requireLogin) openLogin('The login service could not be reached. Please reload.'); return; }
+      startDrops(); Live.auth.onAuthStateChanged(onAuth);
+      if (CFG.requireLogin && !Live.auth.currentUser) openLogin();
+      $('#gd-login-form').addEventListener('submit', () => { wasLoginAttempt = true; });
+    },
+    who() { return user ? { uid: user.uid, username } : {}; },
+    checkoutGuard(ids) {
+      if (ids.some((id) => drops[id]) && !user) { GD.closeCart(); GD.toast('Log in first: new drops unlock inside your Member Lounge.'); wasLoginAttempt = false; openLogin(); return false; }
+      return true;
+    },
+    afterCheckout(code, ids) {
+      const has = ids.some((id) => drops[id]); const host = $('#pay-panel'); if (!host) return;
+      let n = $('#pay-member-note'); if (!n) { n = el('p', 'text-[11px] text-gold-300'); n.id = 'pay-member-note'; host.prepend(n); }
+      n.textContent = has ? 'Drops in this order open under “My Unlocked” in your Member Lounge as soon as the Goddess confirms your payment (' + code + ').' : ''; n.classList.toggle('hidden', !has);
+    }
+  };
+  window.GDMembers = API;
+})();
