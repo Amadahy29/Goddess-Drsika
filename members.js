@@ -157,7 +157,7 @@
   function stopUnsubs() { unsubs.forEach((f) => { try { f(); } catch (e) {} }); unsubs = []; }
   function tabsFor() {
     return isAdmin()
-      ? [['inbox', 'Inbox'], ['studio', 'Drop Studio'], ['orders', 'Orders']].concat(role === 'super' ? [['control', 'Control']] : [])
+      ? [['inbox', 'Inbox'], ['studio', 'Drop Studio'], ['wishes', 'Wishlist & Cravings'], ['orders', 'Orders']].concat(role === 'super' ? [['control', 'Control']] : [])
       : [['chat', 'Chat with Drsika'], ['unlocked', 'My Unlocked'], ['orders', 'My Orders']];
   }
   function buildLounge(which) {
@@ -167,10 +167,10 @@
     tab = (which && tabs.some((t) => t[0] === which)) ? which : tabs[0][0]; render();
   }
   function render() {
-    stopUnsubs(); repaintStudio = null;
+    stopUnsubs(); repaintStudio = null; repaintWishes = null;
     $$('#gd-tabs .gd-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
     const body = $('#gd-body'); body.innerHTML = ''; body.className = 'gd-body'; body.scrollTop = 0;
-    ({ chat: viewChat, unlocked: viewUnlocked, orders: viewOrders, inbox: viewInbox, studio: viewStudio, control: viewControl }[tab] || (() => {}))(body);
+    ({ chat: viewChat, unlocked: viewUnlocked, orders: viewOrders, inbox: viewInbox, studio: viewStudio, wishes: viewWishes, control: viewControl }[tab] || (() => {}))(body);
   }
 
   /* ====================================================================== Chat bubbles */
@@ -326,7 +326,7 @@
       const b = el('button', 'gd-btn gd-gold gd-sm', 'Open'); b.type = 'button'; b.onclick = () => openDrop(id); row.append(im, mid, b); body.appendChild(row);
     });
   }
-  const itemName = (id) => (GD.P[id] && GD.P[id].name) || id;
+  const itemName = (id) => (GD.P[id] && GD.P[id].name) || (wishes[id] && wishes[id].title) || id;
   function viewOrders(body) {
     const admin = isAdmin(); let all = [], filter = 'pending';
     const stats = el('div', 'gd-stats'), chips = el('div', 'gd-chips'), list = el('div');
@@ -359,6 +359,7 @@
       const g = Live.db.collection('grants').doc(o.uid + '_' + id);
       paid ? batch.set(g, { uid: o.uid, itemId: id, code: o.code || '', ts: ts() }) : batch.delete(g);
     });
+    if (o.type === 'gift') (o.items || []).filter((id) => wishes[id]).forEach((id) => { const n = Number(o.total) || 0; batch.update(Live.db.collection('wishes').doc(id), { raised: fb.firestore.FieldValue.increment(paid ? n : -n) }); });
     await batch.commit(); GD.toast(paid ? 'Confirmed' + (o.uid ? ' · drops unlocked' : '') : 'Reverted');
   }
 
@@ -419,7 +420,7 @@
           await batch.commit(); fill.style.width = '100%'; msg.textContent = 'Live in the vault ✓'; pub.remove(); rm.textContent = 'Done'; rm.disabled = false; GD.toast('Published: ' + t);
         } catch (e) {
           console.warn(e); pub.disabled = rm.disabled = title.disabled = price.disabled = false;
-          msg.textContent = (e && /unauthorized|permission/i.test(e.code + e.message)) ? 'Not allowed: publish the storage rules (see SETUP-MEMBERS.md).' : (e && e.code === 'storage/retry-limit-exceeded') ? 'Connection too slow, try again.' : 'Upload failed: ' + ((e && e.code) || 'unknown error') + '. Is Firebase Storage switched on?';
+          msg.textContent = (e && /unauthorized|permission/i.test(e.code + e.message)) ? 'Not allowed: publish the storage rules (see SETUP-MEMBERS.md).' : (e && e.code === 'storage/retry-limit-exceeded') ? 'Connection too slow, try again.' : 'Upload failed (' + ((e && e.code) || 'unknown') + '). Storage is probably not switched on yet: use “Add a drop by link” below instead.';
         }
       };
     }
@@ -428,11 +429,11 @@
     const lf = el('form'); lf.style.cssText = 'display:grid;grid-template-columns:1fr 110px;gap:8px';
     const lt = el('input', 'gd-field'); lt.placeholder = 'Title'; lt.style.marginTop = '0'; const lp = el('input', 'gd-field'); lp.type = 'number'; lp.placeholder = '₹ price'; lp.style.marginTop = '0';
     const lu = el('input', 'gd-field'); lu.type = 'url'; lu.placeholder = 'https:// link to the file (Drive, Mega, Dropbox…)'; lu.style.cssText = 'grid-column:1/-1;margin-top:0'; const lk = el('select', 'gd-field'); lk.style.cssText = 'margin-top:0'; lk.innerHTML = '<option value="video">Video</option><option value="photo">Photo</option>';
-    const lb = el('button', 'gd-btn gd-gold', 'Add drop'); lb.type = 'submit'; lf.append(lt, lp, lu, lk, lb); body.appendChild(lf);
+    const lb = el('button', 'gd-btn gd-gold', 'Add drop'); lb.type = 'submit'; const lpic = el('input', 'gd-field'); lpic.type = 'file'; lpic.accept = 'image/*'; lpic.style.cssText = 'grid-column:1/-1;margin-top:0'; lpic.setAttribute('aria-label', 'Preview picture (optional)'); lf.append(lt, lp, lu, lpic, lk, lb); body.appendChild(el('div', 'gd-note', 'No Storage needed here: host the file on Google Drive, Mega or Dropbox, paste its link, and add a small preview picture (it is shown heavily blurred).')); body.appendChild(lf);
     lf.onsubmit = async (e) => {
       e.preventDefault(); const p = Math.round(Number(lp.value)), t = lt.value.trim(); if (!t || !(p >= 1) || !/^https:\/\//i.test(lu.value.trim())) return GD.toast('Title, price and an https:// link are needed.');
       const id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-      try { const batch = Live.db.batch(); batch.set(Live.db.collection('drops').doc(id), { title: t, price: p, kind: lk.value, thumb: '', ts: ts(), by: username }); batch.set(Live.db.collection('drops_private').doc(id), { url: lu.value.trim() }); await batch.commit(); lf.reset(); GD.toast('Added: ' + t); } catch (ex) { GD.toast('Could not add that drop.'); }
+      try { const th = lpic.files[0] ? await makeThumb(lpic.files[0]) : ''; const batch = Live.db.batch(); batch.set(Live.db.collection('drops').doc(id), { title: t, price: p, kind: lk.value, thumb: th, ts: ts(), by: username }); batch.set(Live.db.collection('drops_private').doc(id), { url: lu.value.trim() }); await batch.commit(); lf.reset(); GD.toast('Added: ' + t); } catch (ex) { GD.toast('Could not add that drop.'); }
     };
 
     body.appendChild(el('div', 'gd-h', 'Published drops'));
@@ -481,6 +482,117 @@
     }
   }
 
+
+  /* ====================================================================== Wishlist & Cravings (live, from links) */
+  const wishes = {};
+  let repaintWishes = null;
+  const BRANDS = [[/zepto/i, 'Zepto'], [/blinkit|grofers/i, 'Blinkit'], [/zomato|zoma\.to/i, 'Zomato'], [/swiggy|instamart/i, 'Swiggy'], [/amazon|amzn/i, 'Amazon'], [/flipkart|fkrt/i, 'Flipkart'], [/myntra/i, 'Myntra'], [/nykaa/i, 'Nykaa'], [/meesho/i, 'Meesho']];
+  function brandOf(u) { try { const h = new URL(u).hostname; for (const [re, n] of BRANDS) if (re.test(h)) return n; return h.replace(/^www\./, ''); } catch (e) { return ''; } }
+  const safeUrl = (u) => /^https:\/\/[^\s]+$/i.test(String(u || '')) ? u : '';
+  const safeImgSrc = (u) => /^(https:\/\/[^\s]+|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/i.test(String(u || '')) ? u : '';
+  const tsec = (w) => (w.ts && w.ts.seconds) || 9e9;
+  function wishList(kind) {
+    return Object.keys(wishes).map((id) => Object.assign({ id }, wishes[id])).filter((w) => w.kind === kind).sort((a, b) => tsec(b) - tsec(a))
+      .map((w) => ({ id: w.id, name: w.title, price: Number(w.price) || 0, image: w.img || '', url: w.url || '', note: w.note || '', raised: Number(w.raised) || 0, kind: w.kind }));
+  }
+  function linkEl(it) {
+    const u = safeUrl(it.url); if (!u) return null;
+    const a = el('a', 'inline-flex items-center gap-1 text-[11px] text-gold-300 underline'); a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; a.textContent = 'View on ' + (brandOf(u) || 'link') + ' ↗'; return a;
+  }
+  window.GDWishes = { items: wishList, linkEl };
+  function renderCravings() {
+    const sec = $('#cravings'), grid = $('#cravings-grid'); if (!sec) return;
+    const items = wishList('craving').filter((w) => w.price > 0 && w.raised < w.price);
+    sec.classList.toggle('hidden', !items.length);
+    ['#nav-cravings', '#mnav-cravings'].forEach((s) => { const n = $(s); if (n) { n.classList.toggle('hidden', !items.length); if (s === '#mnav-cravings' && items.length) n.classList.add('block'); } });
+    grid.innerHTML = '';
+    items.forEach((it) => {
+      const card = el('div', 'glass-panel rounded-2xl overflow-hidden flex flex-col'); const top = el('div', 'relative aspect-square bg-obsidian-900 flex items-center justify-center overflow-hidden');
+      const src = safeImgSrc(it.image);
+      if (src) { const im = el('img', 'w-full h-full object-cover'); im.src = src; im.alt = it.name; im.loading = 'lazy'; im.referrerPolicy = 'no-referrer'; im.onerror = () => { im.remove(); top.appendChild(el('span', 'text-4xl', '🍽')); }; top.appendChild(im); } else top.appendChild(el('span', 'text-4xl', '🍽'));
+      const br = brandOf(it.url); if (br) top.appendChild(el('span', 'absolute top-2 left-2 px-2 py-1 rounded-full bg-black/70 border border-gold-500/40 text-gold-300 text-[10px] uppercase tracking-wider', br));
+      top.appendChild(el('span', 'absolute top-2 right-2 px-2.5 py-1 rounded-full bg-black/70 text-gold-300 text-xs font-bold', GD.money(it.price)));
+      const body = el('div', 'p-3 flex flex-col gap-2 flex-1'); body.appendChild(el('div', 'text-sm text-white font-semibold leading-snug', it.name));
+      if (it.note) body.appendChild(el('div', 'text-[11px] text-gray-400', it.note));
+      const lk = linkEl(it); if (lk) body.appendChild(lk);
+      const rem = it.price - it.raised; const b = el('button', 'mt-auto py-2.5 rounded-xl bg-gradient-to-r from-gold-500 via-gold-400 to-gold-600 text-black font-bold font-royal uppercase tracking-wider text-[11px]', 'Treat ' + GD.money(rem)); b.type = 'button'; b.onclick = () => window.App.gift(it.id, rem); body.appendChild(b);
+      card.append(top, body); grid.appendChild(card);
+    });
+  }
+  function startWishes() {
+    Live.db.collection('wishes').orderBy('ts', 'desc').limit(150).onSnapshot((s) => {
+      Object.keys(wishes).forEach((k) => delete wishes[k]); s.forEach((d) => (wishes[d.id] = d.data({ serverTimestamps: 'estimate' })));
+      GD.renderWishlist(); renderCravings(); if (repaintWishes) repaintWishes();
+    }, (e) => console.warn('wishes', e));
+  }
+  function compressPhoto(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file), i = new Image();
+      i.onload = () => { URL.revokeObjectURL(url); let max = 560, q = 0.74, out = '';
+        for (let k = 0; k < 5; k++) { const sc = Math.min(1, max / Math.max(i.naturalWidth, i.naturalHeight)); const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(i.naturalWidth * sc)); c.height = Math.max(1, Math.round(i.naturalHeight * sc)); c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); out = c.toDataURL('image/jpeg', q); if (out.length <= 120000) break; max = Math.round(max * 0.8); q -= 0.08; }
+        out.length <= 140000 ? resolve(out) : reject(new Error('too big')); };
+      i.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); }; i.src = url;
+    });
+  }
+  function viewWishes(body) {
+    let kind = 'wish', img = '';
+    const h = el('div', 'gd-h', 'Add to the app'); h.style.marginTop = '0'; body.appendChild(h);
+    const chips = el('div', 'gd-chips'); [['wish', 'Wishlist item'], ['craving', 'Craving (Zepto, Blinkit, Zomato…)']].forEach(([k, l]) => { const c = el('button', 'gd-chip' + (k === kind ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { kind = k; $$('.gd-chip', chips).forEach((x) => x.classList.toggle('on', x === c)); }; chips.appendChild(c); }); body.appendChild(chips);
+    const f = el('form'); f.style.cssText = 'display:grid;gap:8px';
+    const url = el('input', 'gd-field'); url.type = 'url'; url.placeholder = 'Paste the product or food link (https://…)'; url.style.marginTop = '0';
+    const fetchBtn = el('button', 'gd-btn', 'Auto-fill title & picture from link'); fetchBtn.type = 'button';
+    const title = el('input', 'gd-field'); title.placeholder = 'Name, e.g. Lays Magic Masala (2 packs)'; title.maxLength = 100; title.style.marginTop = '0';
+    const price = el('input', 'gd-field'); price.type = 'number'; price.min = '1'; price.inputMode = 'numeric'; price.placeholder = 'Price in ₹ (check it on the app)'; price.style.marginTop = '0';
+    const note = el('input', 'gd-field'); note.placeholder = 'Optional note, e.g. “midnight snack”'; note.maxLength = 140; note.style.marginTop = '0';
+    const row = el('div'); row.style.cssText = 'display:flex;gap:10px;align-items:center'; const prev = el('img', 'gd-thumb'); prev.src = PH; prev.alt = '';
+    const pick = el('button', 'gd-btn gd-sm', 'Choose a photo / screenshot'); pick.type = 'button'; const file = document.createElement('input'); file.type = 'file'; file.accept = 'image/*'; file.hidden = true;
+    const imgUrl = el('input', 'gd-field'); imgUrl.placeholder = 'or paste a picture link'; imgUrl.style.cssText = 'margin-top:0;flex:1;min-width:0';
+    const col = el('div'); col.style.cssText = 'display:grid;gap:6px;flex:1;min-width:0'; col.append(pick, imgUrl); row.append(prev, col, file);
+    const add = el('button', 'gd-btn gd-gold', 'Add to the app'); add.type = 'submit';
+    f.append(url, fetchBtn, title, price, note, row, add); body.appendChild(f);
+    body.appendChild(el('div', 'gd-note', 'Auto-fill asks a free preview service (microlink.io) to read the link. Zepto, Blinkit and Zomato often refuse it. If so, take a screenshot of the item and use “Choose a photo”, which always works.'));
+    const setImg = (v) => { img = v; prev.src = safeImgSrc(v) || PH; imgUrl.value = /^data:/.test(v) ? '' : v; };
+    imgUrl.oninput = () => { img = imgUrl.value.trim(); prev.src = safeImgSrc(img) || PH; };
+    pick.onclick = () => file.click();
+    file.onchange = async () => { const fl = file.files[0]; file.value = ''; if (!fl) return; try { setImg(await compressPhoto(fl)); } catch (e) { GD.toast('Could not use that photo.'); } };
+    fetchBtn.onclick = async () => {
+      const u = url.value.trim(); if (!/^https:\/\//i.test(u)) return GD.toast('Paste an https:// link first.');
+      fetchBtn.disabled = true; fetchBtn.textContent = 'Reading the link…';
+      try {
+        const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 9000);
+        const r = await fetch('https://api.microlink.io/?url=' + encodeURIComponent(u), { signal: ctl.signal }); clearTimeout(t);
+        const d = ((await r.json()) || {}).data || {}; const im = (d.image && d.image.url) || (d.logo && d.logo.url) || '';
+        if (d.title && !title.value) title.value = String(d.title).replace(/\s+/g, ' ').slice(0, 100); if (im) setImg(im);
+        if (!d.title && !im) throw new Error('empty'); GD.toast('Filled in from the link. Check it, add the price, then add.');
+      } catch (e) { GD.toast('Could not read that page. Use a screenshot instead.'); }
+      fetchBtn.disabled = false; fetchBtn.textContent = 'Auto-fill title & picture from link';
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault(); const t = title.value.trim(), p = Math.round(Number(price.value)), u = url.value.trim();
+      if (!t) return GD.toast('Give it a name.'); if (!(p >= 1 && p <= 1000000)) return GD.toast('Enter the price in ₹.'); if (u && !/^https:\/\/[^\s]+$/i.test(u)) return GD.toast('The link must start with https://');
+      const finalImg = safeImgSrc(imgUrl.value.trim() || img) || safeImgSrc(img);
+      add.disabled = true;
+      try { await Live.db.collection('wishes').add({ kind, title: t, price: p, url: u, img: finalImg, note: note.value.trim(), raised: 0, ts: ts(), by: username }); f.reset(); setImg(''); GD.toast('Added. It is live on the site.'); } catch (ex) { GD.toast('Could not add. Are the new rules published?'); }
+      add.disabled = false;
+    };
+    body.appendChild(el('div', 'gd-h', 'Your list'));
+    const list = el('div'); body.appendChild(list);
+    function paint() {
+      list.innerHTML = ''; const all = wishList('wish').concat(wishList('craving'));
+      if (!all.length) return list.appendChild(el('div', 'gd-empty', 'Nothing added yet.'));
+      all.forEach((w) => {
+        const r = el('div', 'gd-item'); r.style.flexWrap = 'wrap'; const im = el('img', 'gd-thumb'); im.src = safeImgSrc(w.image) || PH; im.alt = ''; im.referrerPolicy = 'no-referrer'; im.onerror = () => { im.src = PH; };
+        const mid = el('div', 'gd-mid'); const done = w.price > 0 && w.raised >= w.price;
+        mid.append(el('b', '', w.name), el('span', '', [w.kind === 'wish' ? 'Wishlist' : 'Craving', brandOf(w.url), GD.money(w.price), 'received ' + GD.money(w.raised), done ? 'DONE' : ''].filter(Boolean).join(' · ')));
+        const dn = el('button', 'gd-btn gd-sm', done ? 'Reopen' : 'Mark done'); dn.type = 'button'; dn.onclick = () => Live.db.collection('wishes').doc(w.id).update({ raised: done ? 0 : w.price }).catch(() => GD.toast('Failed.'));
+        const ed = el('button', 'gd-btn gd-sm', 'Edit'); ed.type = 'button'; ed.onclick = async () => { const t = prompt('Name', w.name); if (t === null) return; const p = prompt('Price in ₹', w.price); if (p === null) return; const n = Math.round(Number(p)); if (!t.trim() || !(n >= 1)) return GD.toast('Invalid.'); try { await Live.db.collection('wishes').doc(w.id).update({ title: t.trim().slice(0, 100), price: n }); } catch (e) { GD.toast('Could not save.'); } };
+        const del = el('button', 'gd-btn gd-sm gd-danger', 'Delete'); del.type = 'button'; del.onclick = async () => { if (!confirm('Remove “' + w.name + '” from the site?')) return; try { await Live.db.collection('wishes').doc(w.id).delete(); } catch (e) { GD.toast('Could not delete.'); } };
+        r.append(im, mid, dn, ed, del); list.appendChild(r);
+      });
+    }
+    paint(); repaintWishes = paint;
+  }
+
   /* ====================================================================== public hooks used by the main script */
   const API = {
     init(gd) {
@@ -488,7 +600,7 @@
       CFG.accounts = Object.assign({ superAdmin: 'superadmin', goddess: 'drsika' }, CFG.accounts || {});
       buildShells(); heroVideo(); labels();
       if (!Live.ready || !Live.auth) { if (CFG.requireLogin) openLogin('The login service could not be reached. Please reload.'); return; }
-      startDrops(); Live.auth.onAuthStateChanged(onAuth);
+      startDrops(); startWishes(); Live.auth.onAuthStateChanged(onAuth);
       if (CFG.requireLogin && !Live.auth.currentUser) openLogin();
       $('#gd-login-form').addEventListener('submit', () => { wasLoginAttempt = true; });
     },

@@ -95,6 +95,7 @@
             <a href="#vault" class="text-gray-300 hover:text-gold-400 transition-colors">Vault</a>
             <a href="#video" class="text-gray-300 hover:text-gold-400 transition-colors">Video</a>
             <a href="#wishlist" class="text-gray-300 hover:text-gold-400 transition-colors">Wishlist</a>
+            <a href="#cravings" id="nav-cravings" class="hidden text-gray-300 hover:text-gold-400 transition-colors">Cravings</a>
             <a href="#tribute-walls" class="text-gray-300 hover:text-gold-400 transition-colors">Tribute Walls</a>
             <a href="#socials" class="text-gray-300 hover:text-gold-400 transition-colors">Socials</a>
             <a href="#comments" class="text-gray-300 hover:text-gold-400 transition-colors">Comments</a>
@@ -124,6 +125,7 @@
         <a href="#vault" class="mobile-nav-link block px-3 py-2 rounded-md text-base text-gray-300 hover:bg-gold-500/10 hover:text-gold-400">Vault</a>
         <a href="#video" class="mobile-nav-link block px-3 py-2 rounded-md text-base text-gray-300 hover:bg-gold-500/10 hover:text-gold-400">Video</a>
         <a href="#wishlist" class="mobile-nav-link block px-3 py-2 rounded-md text-base text-gray-300 hover:bg-gold-500/10 hover:text-gold-400">Wishlist</a>
+        <a href="#cravings" id="mnav-cravings" class="mobile-nav-link hidden px-3 py-2 rounded-md text-base text-gray-300 hover:bg-gold-500/10 hover:text-gold-400">Cravings</a>
         <a href="#tribute-walls" class="mobile-nav-link block px-3 py-2 rounded-md text-base text-gray-300 hover:bg-gold-500/10 hover:text-gold-400">Tribute Walls</a>
         <a href="#socials" class="mobile-nav-link block px-3 py-2 rounded-md text-base text-gray-300 hover:bg-gold-500/10 hover:text-gold-400">Socials</a>
         <a href="#comments" class="mobile-nav-link block px-3 py-2 rounded-md text-base text-gray-300 hover:bg-gold-500/10 hover:text-gold-400">Comments</a>
@@ -508,7 +510,16 @@
         <p class="text-gray-400 text-sm">Gift an item, or chip in towards it. Every gift is paid by UPI straight to Goddess Drsika. When an item is fully funded it is marked <b class="text-gold-300">Gifted</b>.</p>
     </div>
     <div id="wishlist-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
-    <p class="text-center text-[11px] text-gray-500 mt-6">Progress bars are updated by hand after payments are confirmed.</p>
+    <p class="text-center text-[11px] text-gray-500 mt-6">Progress bars move when the Goddess confirms a payment.</p>
+</section>
+
+<section id="cravings" class="hidden py-16 px-4 max-w-6xl mx-auto border-t border-gold-500/20">
+    <div class="text-center max-w-2xl mx-auto mb-10 space-y-3">
+        <div class="text-xs font-royal tracking-widest text-gold-400 uppercase">Craving Corner</div>
+        <h2 class="text-3xl sm:text-4xl font-extrabold font-royal gold-gradient-text">CRAVINGS</h2>
+        <p class="text-gray-400 text-sm">Snacks and treats she is craving right now. Tap <b class="text-gold-300">Treat</b> to send the amount by UPI straight to her, and she orders it herself. The link shows exactly what it is.</p>
+    </div>
+    <div id="cravings-grid" class="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6"></div>
 </section>
 
 <section id="tribute-walls" class="py-16 px-4 max-w-5xl mx-auto border-t border-gold-500/20">
@@ -1058,9 +1069,11 @@ SITE_CONFIG.products = Object.assign({}, SITE_DEFAULTS.products, (window.SITE_OV
 
   /* ---------- Wishlist (Throne-style gifts paid by UPI) ---------- */
   const wlRaised = {};                       // live overrides from Firestore (collection "wishlist", field "raised")
-  const wishItems = () => (CFG.wishlist || []).filter((i) => i && i.id && i.name && i.price > 0);
+  const liveWish = (k) => (window.GDWishes ? GDWishes.items(k) : []);
+  const wishItems = () => { const live = liveWish('wish'); return (CFG.wishlist || []).filter((i) => i && i.id && i.name && i.price > 0 && !(live.length && i.sample)).concat(live.filter((i) => i.price > 0)); };
+  const giftables = () => wishItems().concat(liveWish('craving').filter((i) => i.price > 0));
   const wlRaisedOf = (it) => Math.max(0, Number(wlRaised[it.id] !== undefined ? wlRaised[it.id] : it.raised) || 0);
-  const safeImg = (u) => (typeof u === 'string' && /^(https:\/\/|[\w\-\/.]+\.(jpe?g|png|webp|gif)$)/i.test(u)) ? u : '';
+  const safeImg = (u) => (typeof u === 'string' && /^(https:\/\/|data:image\/(jpeg|png|webp);base64,|[\w\-\/.]+\.(jpe?g|png|webp|gif)$)/i.test(u)) ? u : '';
   function renderWishlist() {
     const sec = $('#wishlist'), grid = $('#wishlist-grid'); const items = wishItems();
     sec.classList.toggle('hidden', !items.length); grid.innerHTML = ''; if (!items.length) return;
@@ -1069,7 +1082,7 @@ SITE_CONFIG.products = Object.assign({}, SITE_DEFAULTS.products, (window.SITE_OV
       const card = document.createElement('div'); card.className = 'glass-panel rounded-2xl overflow-hidden flex flex-col';
       const top = document.createElement('div'); top.className = 'relative aspect-[4/3] bg-obsidian-900 flex items-center justify-center';
       const img = safeImg(it.image);
-      if (img) { const im = document.createElement('img'); im.src = img; im.alt = it.name; im.loading = 'lazy'; im.className = 'w-full h-full object-cover'; top.appendChild(im); }
+      if (img) { const im = document.createElement('img'); im.src = img; im.alt = it.name; im.loading = 'lazy'; im.referrerPolicy = 'no-referrer'; im.className = 'w-full h-full object-cover'; top.appendChild(im); }
       else { top.innerHTML = '<svg viewBox="0 0 24 24" class="w-14 h-14 text-gold-500/70" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg>'; }
       if (done) { const b = document.createElement('div'); b.className = 'absolute inset-0 bg-black/60 flex items-center justify-center font-royal text-xl font-bold text-gold-300 tracking-widest'; b.textContent = 'GIFTED ✓'; top.appendChild(b); }
       if (it.sample) { const b = document.createElement('span'); b.className = 'absolute top-2 left-2 px-2 py-1 rounded bg-red-600/80 text-[10px] text-white'; b.textContent = 'SAMPLE — edit in config.js'; top.appendChild(b); }
@@ -1078,6 +1091,8 @@ SITE_CONFIG.products = Object.assign({}, SITE_DEFAULTS.products, (window.SITE_OV
       const bar = document.createElement('div'); bar.className = 'h-2.5 rounded-full bg-white/10 overflow-hidden'; const fill = document.createElement('div'); fill.className = 'h-full bg-gradient-to-r from-gold-600 to-gold-400'; fill.style.width = pct + '%'; bar.appendChild(fill);
       const meta = document.createElement('div'); meta.className = 'flex justify-between text-[11px] text-gray-400'; const l = document.createElement('span'); l.textContent = money(raised) + ' of ' + money(it.price); const r = document.createElement('span'); r.textContent = done ? 'Fully funded' : pct + '% funded'; meta.append(l, r);
       body.append(h, bar, meta);
+      const lk = (window.GDWishes && it.url) ? GDWishes.linkEl(it) : null; if (lk) body.appendChild(lk);
+      if (it.note) { const n = document.createElement('p'); n.className = 'text-[11px] text-gray-400'; n.textContent = it.note; body.appendChild(n); }
       if (!done) {
         const row = document.createElement('div'); row.className = 'flex flex-wrap gap-2 pt-1';
         (CFG.wishlistPresets || []).filter((x) => x > 0 && x < rem).forEach((x) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'px-3 py-2 rounded-lg border border-gold-500/40 text-gold-300 text-xs hover:bg-gold-500/10'; b.textContent = money(x); b.onclick = () => gift(it.id, x); row.appendChild(b); });
@@ -1091,7 +1106,7 @@ SITE_CONFIG.products = Object.assign({}, SITE_DEFAULTS.products, (window.SITE_OV
     });
   }
   function gift(id, amount) {
-    const it = wishItems().find((x) => x.id === id); if (!it) return;
+    const it = giftables().find((x) => x.id === id); if (!it) return;
     const rem = Math.max(0, it.price - wlRaisedOf(it)); let amt = Math.round(Number(amount) * 100) / 100;
     if (!(amt > 0)) return toast('Enter an amount to gift.');
     if (amt > rem) { amt = rem; toast('Capped to what is still needed: ' + money(rem)); }
@@ -1158,7 +1173,7 @@ SITE_CONFIG.products = Object.assign({}, SITE_DEFAULTS.products, (window.SITE_OV
     try { if (window.lucide) lucide.createIcons(); } catch (e) {}
   }
 
-  window.GD = { CFG, Live, P, $, $$, toast, money, copy, store, track, upiLink, renderCart, syncButtons, renderLike, like, counts, openCart, closeCart, toggle, isMobile };
+  window.GD = { renderWishlist, CFG, Live, P, $, $$, toast, money, copy, store, track, upiLink, renderCart, syncButtons, renderLike, like, counts, openCart, closeCart, toggle, isMobile };
   window.App = { gift, closeGift, vaultFilter, like, share, closeShare, copyLink, toggle, openCart, closeCart, checkout, tributePay, openLightbox, closeLightbox, copy, upiLink };
   window.addEventListener('DOMContentLoaded', async () => {
     initAnalytics(); ui(); audioUI(); videoUI(); renderCommand(); renderCart(); renderWishlist();
