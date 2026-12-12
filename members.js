@@ -119,6 +119,56 @@
   }
 
   /* ====================================================================== Auth state */
+  /* ====================================================================== broadcasts (daily message + announcements) */
+  let bcLatest = null;
+  const bcSeen = () => { try { return localStorage.getItem('gd-bc-seen') || ''; } catch (e) { return ''; } };
+  function startBc() {
+    let first = true; bcLatest = null;
+    const un = Live.db.collection('broadcasts').orderBy('ts', 'desc').limit(1).onSnapshot((s) => {
+      const d = s.docs[0], prev = bcLatest && bcLatest.id; bcLatest = d ? Object.assign({ id: d.id }, d.data({ serverTimestamps: 'estimate' })) : null;
+      if (!first && bcLatest && bcLatest.id !== prev && !isAdmin()) { GD.toast('📣 New message from Goddess Drsika'); if ($('#gd-lounge').classList.contains('hidden')) setBadge(true); }
+      first = false; paintBanner();
+    }, () => {});
+    return () => { try { un(); } catch (e) {} bcLatest = null; };
+  }
+  function paintBanner() {
+    const body = $('#gd-body'); if (!body) return; const old = $('#gd-bc', body); if (old) old.remove();
+    if (isAdmin() || !bcLatest || !bcLatest.text || bcLatest.id === bcSeen() || tab === 'live') return;
+    const b = el('div', 'gd-bc'); b.id = 'gd-bc'; b.append(el('b', '', '📣 Goddess Drsika'), el('span', '', bcLatest.text));
+    const x = el('button', 'gd-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Dismiss'); x.onclick = () => { try { localStorage.setItem('gd-bc-seen', bcLatest.id); } catch (e) {} b.remove(); }; b.appendChild(x);
+    body.insertBefore(b, body.firstChild);
+  }
+  function viewBroadcast(body) {
+    body.appendChild(el('div', 'gd-h', 'Message all members at once'));
+    const f = el('form', 'gd-compose'); const t = el('textarea'); t.rows = 3; t.maxLength = 500; t.placeholder = 'e.g. Going live tonight at 9 pm. Be ready.'; t.setAttribute('aria-label', 'Broadcast message');
+    const b = el('button', 'gd-btn gd-gold', 'Send to all'); b.type = 'submit'; f.append(t, b); body.appendChild(f);
+    body.appendChild(el('div', 'gd-note', 'Every member sees this at the top of their lounge as soon as they open it, and gets a pop-up if the site is open. Phones are not buzzed when the site is closed. The newest message stays at the top until it is replaced or deleted.'));
+    const list = el('div'); body.appendChild(list);
+    f.addEventListener('submit', async (e) => { e.preventDefault(); const text = t.value.trim(); if (!text) return; b.disabled = true; try { await Live.db.collection('broadcasts').add({ text: text.slice(0, 500), ts: ts(), by: username }); t.value = ''; GD.toast('Sent to all members.'); } catch (ex) { GD.toast('Could not send.'); } b.disabled = false; });
+    unsubs.push(Live.db.collection('broadcasts').orderBy('ts', 'desc').limit(30).onSnapshot((s) => {
+      list.innerHTML = ''; if (s.empty) { list.appendChild(el('div', 'gd-empty', 'Nothing sent yet.')); return; }
+      s.forEach((d) => { const v = d.data({ serverTimestamps: 'estimate' }), row = el('div', 'gd-item'), mid = el('div', 'gd-mid'); mid.append(el('b', '', v.text), el('span', '', when(v.ts)));
+        const x = el('button', 'gd-btn gd-sm', 'Delete'); x.type = 'button'; x.onclick = () => { if (confirm('Delete this message for everyone?')) d.ref.delete().catch(() => GD.toast('Could not delete.')); }; row.append(mid, x); list.appendChild(row); });
+    }, () => {}));
+  }
+
+  /* ====================================================================== Top Devotees (leaderboard) */
+  function viewBoard(body) {
+    let mode = 'month', rows = []; const chips = el('div', 'gd-chips'), list = el('div');
+    body.append(el('div', 'gd-h', 'Top devotees'), chips, list);
+    body.appendChild(el('div', 'gd-note', 'Ranked by confirmed tributes and gifts. A tribute appears here after the Goddess confirms the payment.'));
+    function paint() {
+      chips.innerHTML = ''; [['month', 'This month'], ['all', 'All time']].forEach(([k, l]) => { const c = el('button', 'gd-chip' + (mode === k ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { mode = k; paint(); }; chips.appendChild(c); });
+      const now = new Date(), m0 = new Date(now.getFullYear(), now.getMonth(), 1).getTime(), tot = {};
+      rows.forEach((r) => { if (mode === 'month' && tms(r.ts) < m0) return; tot[r.username] = (tot[r.username] || 0) + (Number(r.amount) || 0); });
+      const top = Object.keys(tot).map((k) => [k, tot[k]]).sort((a, b) => b[1] - a[1]).slice(0, 10);
+      list.innerHTML = ''; if (!top.length) { list.appendChild(el('div', 'gd-empty', 'No tributes here yet. Be the first.')); return; }
+      top.forEach(([name, amt], i) => { const row = el('div', 'gd-item' + (name === username ? ' gd-me' : '')), mid = el('div', 'gd-mid'); mid.append(el('b', '', (['🥇', '🥈', '🥉'][i] || '#' + (i + 1)) + '  ' + name), el('span', '', GD.money(amt))); row.appendChild(mid); list.appendChild(row); });
+    }
+    paint();
+    unsubs.push(Live.db.collection('tributes').orderBy('ts', 'desc').limit(500).onSnapshot((s) => { rows = s.docs.map((d) => d.data({ serverTimestamps: 'estimate' })); paint(); }, () => { list.innerHTML = ''; list.appendChild(el('div', 'gd-empty', 'The board is unavailable right now.')); }));
+  }
+
   function stopBg() { bgUnsubs.forEach((f) => { try { f(); } catch (e) {} }); bgUnsubs = []; }
   function onAuth(u) {
     stopUnsubs(); stopBg(); grants = {};
@@ -129,6 +179,7 @@
       try { Live.db.collection('users').doc(u.uid).set({ username: name, role: r, lastLogin: ts() }, { merge: true }).catch(() => {}); } catch (e) {}
       if (r === 'member') {
         bgUnsubs.push(Live.db.collection('chats').doc(u.uid).onSnapshot((d) => setBadge(!!(d.exists && d.data().unreadMember && $('#gd-lounge').classList.contains('hidden')))));
+        bgUnsubs.push(startBc());
         bgUnsubs.push(Live.db.collection('grants').where('uid', '==', u.uid).onSnapshot((s) => { grants = {}; s.forEach((g) => (grants[g.data().itemId] = true)); renderDrops(); if (tab === 'unlocked') render(); }));
       } else {
         bgUnsubs.push(Live.db.collection('chats').where('unreadAdmin', '==', true).onSnapshot((s) => setBadge(!s.empty && $('#gd-lounge').classList.contains('hidden'))));
@@ -158,8 +209,8 @@
   function stopUnsubs() { unsubs.forEach((f) => { try { f(); } catch (e) {} }); unsubs = []; }
   function tabsFor() {
     return isAdmin()
-      ? [['inbox', 'Inbox'], ['live', 'Go Live'], ['studio', 'Drop Studio'], ['wishes', 'Wishlist & Cravings'], ['orders', 'Orders']].concat(role === 'super' ? [['control', 'Control']] : [])
-      : [['chat', 'Chat with Drsika'], ['live', 'Live'], ['unlocked', 'My Unlocked'], ['orders', 'My Orders']];
+      ? [['inbox', 'Inbox'], ['broadcast', 'Broadcast'], ['live', 'Go Live'], ['board', 'Top Devotees'], ['studio', 'Drop Studio'], ['wishes', 'Wishlist & Cravings'], ['orders', 'Orders']].concat(role === 'super' ? [['control', 'Control']] : [])
+      : [['chat', 'Chat with Drsika'], ['live', 'Live'], ['board', 'Top Devotees'], ['unlocked', 'My Unlocked'], ['orders', 'My Orders']];
   }
   function buildLounge(which) {
     $('#gd-who').textContent = username; $('#gd-role').textContent = roleLabel();
@@ -171,7 +222,8 @@
     stopUnsubs(); repaintStudio = null; repaintWishes = null;
     $$('#gd-tabs .gd-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
     const body = $('#gd-body'); body.innerHTML = ''; body.className = 'gd-body'; body.scrollTop = 0;
-    ({ chat: viewChat, unlocked: viewUnlocked, orders: viewOrders, inbox: viewInbox, live: viewLive, studio: viewStudio, wishes: viewWishes, control: viewControl }[tab] || (() => {}))(body);
+    ({ chat: viewChat, unlocked: viewUnlocked, orders: viewOrders, inbox: viewInbox, live: viewLive, studio: viewStudio, wishes: viewWishes, control: viewControl, board: viewBoard, broadcast: viewBroadcast }[tab] || (() => {}))(body);
+    paintBanner();
   }
 
   /* ====================================================================== Chat bubbles */
@@ -361,6 +413,10 @@
       paid ? batch.set(g, { uid: o.uid, itemId: id, code: o.code || '', ts: ts() }) : batch.delete(g);
     });
     if (o.type === 'gift') (o.items || []).filter((id) => wishes[id]).forEach((id) => { const n = Number(o.total) || 0; batch.update(Live.db.collection('wishes').doc(id), { raised: fb.firestore.FieldValue.increment(paid ? n : -n) }); });
+    if ((o.type === 'tribute' || o.type === 'gift') && o.username) {
+      const tr = Live.db.collection('tributes').doc(o.id);
+      paid ? batch.set(tr, { username: o.username, amount: Number(o.total) || 0, live: String(o.code || '').indexOf('LIVE-') === 0, ts: ts() }) : batch.delete(tr);
+    }
     await batch.commit(); GD.toast(paid ? 'Confirmed' + (o.uid ? ' · drops unlocked' : '') : 'Reverted');
   }
 
@@ -662,11 +718,35 @@
   }
   const leaveWatch = () => { dropViewer(); stopChat(); };
 
+  function tipBar(parent) {
+    const bar = el('div', 'gd-tipbar'); bar.appendChild(el('b', '', '💛 Send a tribute to the Goddess'));
+    const row = el('div', 'gd-chips');
+    [100, 500, 1000].forEach((n) => { const c = el('button', 'gd-chip', GD.money(n)); c.type = 'button'; c.onclick = () => tipPay(n); row.appendChild(c); });
+    const o = el('button', 'gd-chip', 'Other'); o.type = 'button'; o.onclick = () => { const v = Number(String(prompt('Amount in rupees') || '').replace(/[^0-9.]/g, '')); if (v > 0) tipPay(v); }; row.appendChild(o);
+    bar.appendChild(row); bar.appendChild(el('div', 'gd-note', 'Opens your UPI app. It shows on the screen after the Goddess confirms the payment.')); parent.appendChild(bar);
+  }
+  async function tipPay(amount) {
+    amount = Math.round(Number(amount) * 100) / 100; if (!(amount > 0) || amount > 100000) { GD.toast('Enter a sensible amount.'); return; }
+    const code = 'LIVE-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    try { await Live.db.collection('intents').add({ type: 'tribute', code, total: amount, uid: user.uid, username, ts: ts() }); } catch (e) { GD.toast('Could not start the tribute. Try again.'); return; }
+    const link = GD.upiLink(amount, 'Tribute ' + code);
+    if (GD.isMobile) { window.location.href = link; } else { GD.copy && GD.copy(CFG.upi.id); GD.toast('Open this site on your phone to pay. UPI ID copied.'); }
+  }
+  function tipBanner(parent) {
+    const ban = el('div', 'gd-tipban hidden'); parent.insertBefore(ban, parent.firstChild); let first = true, seen = null, tm = null;
+    const un = Live.db.collection('tributes').orderBy('ts', 'desc').limit(1).onSnapshot((s) => {
+      const d = s.docs[0]; if (!d) { first = false; return; } const v = d.data({ serverTimestamps: 'estimate' });
+      if (first) { first = false; seen = d.id; return; } if (d.id === seen) return; seen = d.id;
+      ban.textContent = '💛 ' + v.username + ' sent ' + GD.money(v.amount || 0); ban.classList.remove('hidden'); clearTimeout(tm); tm = setTimeout(() => ban.classList.add('hidden'), 9000);
+    }, () => {});
+    return () => { try { un(); } catch (e) {} clearTimeout(tm); };
+  }
   function liveChat(parent) {
     stopChat(); const wrap = el('div', 'gd-livechat'), list = el('div', 'gd-msgs'); wrap.appendChild(list);
+    const tipUn = tipBanner(parent); if (!isAdmin()) tipBar(parent);
     wrap.appendChild(composer(async (text) => { await roomRef().collection('chat').add({ name: username, text: text.slice(0, 200), ts: ts() }); }, 'Say something to the Goddess…'));
     parent.appendChild(wrap);
-    chatUnsub = roomRef().collection('chat').orderBy('ts', 'asc').limitToLast(80).onSnapshot((s) => {
+    const chatUn = roomRef().collection('chat').orderBy('ts', 'asc').limitToLast(80).onSnapshot((s) => {
       list.innerHTML = ''; if (s.empty) list.appendChild(el('div', 'gd-empty', 'Live chat. Be kind.'));
       s.forEach((d) => {
         const m = d.data({ serverTimestamps: 'estimate' }), row = el('div', 'gd-lmsg'), a = CFG.accounts;
@@ -677,6 +757,7 @@
       });
       list.scrollTop = list.scrollHeight;
     }, () => {});
+    chatUnsub = () => { try { chatUn(); } catch (e) {} try { tipUn(); } catch (e) {} };
   }
 
   /* ---------- the Live tab ---------- */

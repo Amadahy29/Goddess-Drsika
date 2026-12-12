@@ -140,3 +140,12 @@ body.gd-noscroll { overflow: hidden; }
 .gd-eq i:nth-child(2) { animation-delay: .15s; } .gd-eq i:nth-child(3) { animation-delay: .3s; } .gd-eq i:nth-child(4) { animation-delay: .45s; } .gd-eq i:nth-child(5) { animation-delay: .6s; }
 @keyframes gd-eq { 0%, 100% { height: 14px; } 50% { height: 64px; } }
 @media (prefers-reduced-motion: reduce) { .gd-live-pill i, .gd-eq i { animation: none; } }
+
+.gd-bc{position:relative;margin:0 0 12px;padding:12px 40px 12px 14px;border-radius:12px;background:linear-gradient(135deg,rgba(212,175,55,.18),rgba(212,175,55,.06));border:1px solid rgba(212,175,55,.45);display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.45;box-sizing:border-box}
+.gd-bc b{color:#F5E296;font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+.gd-bc .gd-x{position:absolute;top:6px;right:8px}
+.gd-tipbar{margin:10px 0;padding:10px 12px;border-radius:12px;border:1px solid rgba(212,175,55,.35);background:rgba(212,175,55,.06);display:flex;flex-direction:column;gap:8px;box-sizing:border-box}
+.gd-tipbar b{font-size:12px;color:#F5E296}
+.gd-tipban{margin:8px 0;padding:10px 14px;border-radius:12px;background:linear-gradient(135deg,#7a5a10,#d4af37);color:#111;font-weight:700;font-size:13px;text-align:center;animation:gdpop .4s ease}
+@keyframes gdpop{from{transform:scale(.92);opacity:0}to{transform:none;opacity:1}}
+.gd-me{border-color:rgba(212,175,55,.6)!important;background:rgba(212,175,55,.08)}
