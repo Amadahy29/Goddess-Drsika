@@ -72,6 +72,7 @@
       '<div class="gd-tabs" id="gd-tabs" role="tablist"></div><div class="gd-body" id="gd-body"></div></div>';
     document.body.appendChild(lounge);
 
+    const pill = el('button', 'gd-live-pill hidden'); pill.id = 'gd-live-pill'; pill.type = 'button'; pill.innerHTML = '<i></i><b></b><span></span>'; pill.onclick = () => openLounge('live'); document.body.appendChild(pill);
     const viewer = el('div', 'gd-overlay hidden'); viewer.id = 'gd-viewer'; viewer.innerHTML = '<div class="gd-viewer-box" id="gd-viewer-box"></div>';
     document.body.appendChild(viewer);
     viewer.addEventListener('click', (e) => { if (e.target === viewer) closeViewer(); });
@@ -133,13 +134,13 @@
         bgUnsubs.push(Live.db.collection('chats').where('unreadAdmin', '==', true).onSnapshot((s) => setBadge(!s.empty && $('#gd-lounge').classList.contains('hidden'))));
       }
       document.documentElement.classList.remove('gd-locked'); closeLogin();
-      if ($('#gd-lounge').classList.contains('hidden') && wasLoginAttempt) { wasLoginAttempt = false; GD.toast('Welcome, ' + name + '.'); openLounge(); }
+      if ($('#gd-lounge').classList.contains('hidden') && wasLoginAttempt) { wasLoginAttempt = false; GD.toast('Welcome, ' + name + '.'); openLounge(pendingTab); pendingTab = null; }
       else if (!$('#gd-lounge').classList.contains('hidden')) buildLounge();
     } else {
       user = null; username = ''; role = 'none'; setBadge(false); closeLounge(); renderDrops();
       if (CFG.requireLogin) openLogin();
     }
-    labels();
+    labels(); updatePill();
   }
   let wasLoginAttempt = false;
   function labels() {
@@ -150,27 +151,27 @@
 
   /* ====================================================================== Lounge */
   function openLounge(which) {
-    if (!user) { wasLoginAttempt = true; openLogin(); return; }
+    if (!user) { pendingTab = which || null; wasLoginAttempt = true; openLogin(); return; }
     buildLounge(which); show('#gd-lounge'); setBadge(false);
   }
   function closeLounge() { stopUnsubs(); hide('#gd-lounge'); }
   function stopUnsubs() { unsubs.forEach((f) => { try { f(); } catch (e) {} }); unsubs = []; }
   function tabsFor() {
     return isAdmin()
-      ? [['inbox', 'Inbox'], ['studio', 'Drop Studio'], ['wishes', 'Wishlist & Cravings'], ['orders', 'Orders']].concat(role === 'super' ? [['control', 'Control']] : [])
-      : [['chat', 'Chat with Drsika'], ['unlocked', 'My Unlocked'], ['orders', 'My Orders']];
+      ? [['inbox', 'Inbox'], ['live', 'Go Live'], ['studio', 'Drop Studio'], ['wishes', 'Wishlist & Cravings'], ['orders', 'Orders']].concat(role === 'super' ? [['control', 'Control']] : [])
+      : [['chat', 'Chat with Drsika'], ['live', 'Live'], ['unlocked', 'My Unlocked'], ['orders', 'My Orders']];
   }
   function buildLounge(which) {
     $('#gd-who').textContent = username; $('#gd-role').textContent = roleLabel();
     const tabs = tabsFor(), box = $('#gd-tabs'); box.innerHTML = '';
     tabs.forEach(([id, label]) => { const b = el('button', 'gd-tab', label); b.type = 'button'; b.setAttribute('role', 'tab'); b.dataset.tab = id; b.onclick = () => { tab = id; render(); }; box.appendChild(b); });
-    tab = (which && tabs.some((t) => t[0] === which)) ? which : tabs[0][0]; render();
+    tab = (which && tabs.some((t) => t[0] === which)) ? which : tabs[0][0]; render(); updatePill();
   }
   function render() {
     stopUnsubs(); repaintStudio = null; repaintWishes = null;
     $$('#gd-tabs .gd-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
     const body = $('#gd-body'); body.innerHTML = ''; body.className = 'gd-body'; body.scrollTop = 0;
-    ({ chat: viewChat, unlocked: viewUnlocked, orders: viewOrders, inbox: viewInbox, studio: viewStudio, wishes: viewWishes, control: viewControl }[tab] || (() => {}))(body);
+    ({ chat: viewChat, unlocked: viewUnlocked, orders: viewOrders, inbox: viewInbox, live: viewLive, studio: viewStudio, wishes: viewWishes, control: viewControl }[tab] || (() => {}))(body);
   }
 
   /* ====================================================================== Chat bubbles */
@@ -267,7 +268,7 @@
       const d = drops[id], mine = !!grants[id] || isAdmin();
       const card = el('div', 'glass-panel rounded-2xl overflow-hidden flex flex-col');
       const top = el('div', 'relative aspect-[3/4] bg-black overflow-hidden');
-      const img = el('img', 'w-full h-full object-cover' + (mine && !isAdmin() ? '' : ' gd-blur')); img.src = d.thumb || PH; img.alt = 'Locked drop (blurred preview)'; img.setAttribute('data-img', id); img.loading = 'lazy'; top.appendChild(img);
+      const img = el('img', 'w-full h-full object-cover' + (mine && !isAdmin() ? '' : ' gd-blur')); img.src = d.thumb || PH; img.alt = 'Locked drop (blurred preview)'; img.setAttribute('data-img', id); img.loading = 'lazy'; top.appendChild(img); if (isAdmin()) { top.style.cursor = 'pointer'; top.onclick = () => openDrop(id); }
       if (!mine) { const lk = el('div', 'absolute inset-0 flex items-center justify-center pointer-events-none'); lk.innerHTML = '<svg viewBox="0 0 24 24" class="w-10 h-10 text-white/90 drop-shadow-lg" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'; top.appendChild(lk); }
       const pr = el('span', 'absolute top-2 left-2 px-2.5 py-1 rounded-full bg-black/70 border border-gold-500/50 text-gold-300 text-xs font-bold', GD.money(d.price)); top.appendChild(pr);
       top.appendChild(el('span', 'absolute top-2 right-2 px-2 py-1 rounded-full bg-black/60 text-[10px] text-gray-300 uppercase tracking-wider', d.kind === 'video' ? 'Video' : 'Photo'));
@@ -442,10 +443,11 @@
       pubList.innerHTML = ''; const ids = Object.keys(drops).sort((a, b) => ((drops[b].ts && drops[b].ts.seconds) || 9e9) - ((drops[a].ts && drops[a].ts.seconds) || 9e9));
       if (!ids.length) return pubList.appendChild(el('div', 'gd-empty', 'Nothing published yet. Drop a file above.'));
       ids.forEach((id) => {
-        const d = drops[id], row = el('div', 'gd-item'); const im = el('img', 'gd-thumb'); im.src = d.thumb || PH; im.alt = ''; const mid = el('div', 'gd-mid'); mid.append(el('b', '', d.title), el('span', '', GD.money(d.price) + ' · ' + d.kind));
+        const d = drops[id], row = el('div', 'gd-item'); const im = el('img', 'gd-thumb'); im.src = d.thumb || PH; im.alt = ''; const mid = el('div', 'gd-mid'); mid.append(el('b', '', d.title), el('span', '', [GD.money(d.price), d.kind, 'by ' + (d.by || '?'), when(d.ts)].filter(Boolean).join(' · ')));
+        const vw = el('button', 'gd-btn gd-sm gd-gold', 'View full'); vw.type = 'button'; vw.onclick = () => openDrop(id);
         const ed = el('button', 'gd-btn gd-sm', 'Edit'); ed.type = 'button'; ed.onclick = async () => { const t = prompt('Title', d.title); if (t === null) return; const p = prompt('Price in ₹', d.price); if (p === null) return; const n = Math.round(Number(p)); if (!t.trim() || !(n >= 1)) return GD.toast('Invalid title or price.'); try { await Live.db.collection('drops').doc(id).update({ title: t.trim().slice(0, 80), price: n }); } catch (e) { GD.toast('Could not save.'); } };
         const del = el('button', 'gd-btn gd-sm gd-danger', 'Delete'); del.type = 'button'; del.onclick = async () => { if (!confirm('Delete “' + d.title + '” from the vault? Members who already bought it lose access.')) return; try { const pv = await Live.db.collection('drops_private').doc(id).get(); const b = Live.db.batch(); b.delete(Live.db.collection('drops').doc(id)); b.delete(Live.db.collection('drops_private').doc(id)); await b.commit(); if (pv.exists && pv.data().path) { try { (await storageRef(pv.data().path)).delete(); } catch (e) {} } GD.toast('Deleted.'); } catch (e) { GD.toast('Could not delete.'); } };
-        row.append(im, mid, ed, del); pubList.appendChild(row);
+        row.append(im, mid, vw, ed, del); pubList.appendChild(row);
       });
     }
     paintPub(); repaintStudio = paintPub;
@@ -486,8 +488,18 @@
   /* ====================================================================== Wishlist & Cravings (live, from links) */
   const wishes = {};
   let repaintWishes = null;
-  const BRANDS = [[/zepto/i, 'Zepto'], [/blinkit|grofers/i, 'Blinkit'], [/zomato|zoma\.to/i, 'Zomato'], [/swiggy|instamart/i, 'Swiggy'], [/amazon|amzn/i, 'Amazon'], [/flipkart|fkrt/i, 'Flipkart'], [/myntra/i, 'Myntra'], [/nykaa/i, 'Nykaa'], [/meesho/i, 'Meesho']];
-  function brandOf(u) { try { const h = new URL(u).hostname; for (const [re, n] of BRANDS) if (re.test(h)) return n; return h.replace(/^www\./, ''); } catch (e) { return ''; } }
+  // Known shops and short share-links get a proper name; any other site is named from its web address (nike.com -> Nike).
+  const BRANDS = [[/zepto/i, 'Zepto'], [/blinkit|grofers/i, 'Blinkit'], [/zomato|zoma\.to/i, 'Zomato'], [/swiggy|instamart/i, 'Swiggy'], [/bigbasket/i, 'BigBasket'],
+    [/amazon|amzn|(^|\.)a\.co$/i, 'Amazon'], [/flipkart|fkrt/i, 'Flipkart'], [/myntra|myntr\.it/i, 'Myntra'], [/ajio/i, 'AJIO'], [/nykaa/i, 'Nykaa'], [/meesho/i, 'Meesho'], [/tatacliq/i, 'Tata CLiQ'],
+    [/nike/i, 'Nike'], [/adidas/i, 'Adidas'], [/puma/i, 'Puma'], [/hm\.com|(^|\.)h&m/i, 'H&M'], [/zara/i, 'Zara'], [/apple\.com/i, 'Apple'], [/lenskart/i, 'Lenskart'], [/sephora/i, 'Sephora'], [/shein/i, 'SHEIN'], [/decathlon/i, 'Decathlon'], [/ikea/i, 'IKEA'], [/croma/i, 'Croma']];
+  function brandOf(u) {
+    try {
+      const h = new URL(u).hostname.toLowerCase(); for (const [re, n] of BRANDS) if (re.test(h)) return n;
+      const skip = /^(www|m|shop|store|stores|in|us|uk|en|app|link|go|click|l|dl)$/, tld = /^(com|in|co|org|net|io|app|shop|store|me|to|ly|link|onelink)$/;
+      const parts = h.split('.').filter((x) => x && !skip.test(x) && !tld.test(x)); const w = parts[parts.length - 1] || h;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    } catch (e) { return ''; }
+  }
   const safeUrl = (u) => /^https:\/\/[^\s]+$/i.test(String(u || '')) ? u : '';
   const safeImgSrc = (u) => /^(https:\/\/[^\s]+|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/i.test(String(u || '')) ? u : '';
   const tsec = (w) => (w.ts && w.ts.seconds) || 9e9;
@@ -593,6 +605,229 @@
     paint(); repaintWishes = paint;
   }
 
+
+  /* ====================================================================== LIVE (members only) */
+  const LIVE_DEFAULTS = { maxVideo: 6, maxAudio: 25, videoKbps: 800, audioKbps: 48,
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' },
+      { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' }] };
+  const LC = () => Object.assign({}, LIVE_DEFAULTS, CFG.live || {});
+  let liveSt = null, hostS = null, viewerS = null, repaintLive = null, liveBox = null, liveSig = null, chatUnsub = null, pendingTab = null;
+  const roomRef = () => Live.db.collection('liveRoom').doc('now');
+  const statRef = () => Live.db.collection('liveStatus').doc('now');
+  const tms = (t) => (!t ? 0 : t.toMillis ? t.toMillis() : t.seconds ? t.seconds * 1000 : 0);
+  function isLiveNow(st) {
+    if (!st || !st.on) return false;
+    const now = Date.now(), s = tms(st.startedAt), b = tms(st.beat);
+    if (st.mode === 'link') return !s || now - s < 6 * 3600e3;
+    return now - (b || s || 0) < 120000;
+  }
+  function updatePill() {
+    const p = $('#gd-live-pill'); if (!p) return;
+    const live = !!hostS || isLiveNow(liveSt);
+    p.classList.toggle('hidden', !live);
+    if (live) { $('b', p).textContent = hostS ? 'YOU ARE LIVE' : 'LIVE NOW'; $('span', p).textContent = hostS ? 'Tap for controls' : (user ? 'Tap to watch' : 'Members only · log in to watch'); }
+    $$('#gd-tabs .gd-tab[data-tab=live]').forEach((t) => { const d = $('.gd-dot', t); if (live && !d) t.appendChild(el('i', 'gd-dot')); if (!live && d) d.remove(); });
+  }
+  const forceLive = () => { liveSig = null; if (repaintLive) repaintLive(); };
+  function startLiveWatch() {
+    statRef().onSnapshot((d) => { liveSt = d.exists ? d.data({ serverTimestamps: 'estimate' }) : null; updatePill(); if (repaintLive) repaintLive(); }, (e) => console.warn('live', e));
+    Live.auth.onAuthStateChanged((u) => { if (roomUnsub) { roomUnsub(); roomUnsub = null; } liveRoomUrl = ''; if (u) roomUnsub = roomRef().onSnapshot((d) => { const v = d.exists ? d.data() : null; const nu = (v && v.url) || ''; if (nu !== liveRoomUrl && !(hostS && hostS.link)) { liveRoomUrl = nu; liveSig = null; if (repaintLive) repaintLive(); } }, () => {}); });
+    setInterval(() => { updatePill(); if (repaintLive) repaintLive(); }, 15000);
+  }
+  function ytId(u) {
+    try { const x = new URL(u); const h = x.hostname.replace(/^www\./, '');
+      if (h === 'youtu.be') return x.pathname.slice(1).split('/')[0];
+      if (/youtube\.com$/.test(h)) { if (x.searchParams.get('v')) return x.searchParams.get('v'); const m = x.pathname.match(/^\/(live|embed|shorts)\/([\w-]{6,})/); if (m) return m[2]; }
+    } catch (e) {}
+    return '';
+  }
+  const stopChat = () => { if (chatUnsub) { try { chatUnsub(); } catch (e) {} chatUnsub = null; } };
+  function dropViewer() {
+    const S = viewerS; viewerS = null; if (!S) return; S.closed = true;
+    try { S.unsub && S.unsub(); } catch (e) {} try { S.pc.close(); } catch (e) {} try { S.media.srcObject = null; } catch (e) {}
+    if (user) S.ref.delete().catch(() => {});
+  }
+  const leaveWatch = () => { dropViewer(); stopChat(); };
+
+  function liveChat(parent) {
+    stopChat(); const wrap = el('div', 'gd-livechat'), list = el('div', 'gd-msgs'); wrap.appendChild(list);
+    wrap.appendChild(composer(async (text) => { await roomRef().collection('chat').add({ name: username, text: text.slice(0, 200), ts: ts() }); }, 'Say something to the Goddess…'));
+    parent.appendChild(wrap);
+    chatUnsub = roomRef().collection('chat').orderBy('ts', 'asc').limitToLast(80).onSnapshot((s) => {
+      list.innerHTML = ''; if (s.empty) list.appendChild(el('div', 'gd-empty', 'Live chat. Be kind.'));
+      s.forEach((d) => {
+        const m = d.data({ serverTimestamps: 'estimate' }), row = el('div', 'gd-lmsg'), a = CFG.accounts;
+        const nm = el('b', '', (m.name === a.goddess ? 'Goddess Drsika' : m.name === a.superAdmin ? 'Admin' : m.name) + ' '); if (m.name === a.goddess) nm.style.color = '#F5E296';
+        row.append(nm, document.createTextNode(m.text));
+        if (isAdmin()) { const x = el('button', 'gd-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Delete message'); x.onclick = () => d.ref.delete().catch(() => {}); row.appendChild(x); }
+        list.appendChild(row);
+      });
+      list.scrollTop = list.scrollHeight;
+    }, () => {});
+  }
+
+  /* ---------- the Live tab ---------- */
+  function viewLive(body) {
+    body.classList.add('gd-flush'); liveBox = el('div', 'gd-live'); body.appendChild(liveBox); liveSig = null;
+    const calc = () => [!!hostS, isLiveNow(liveSt), liveSt && liveSt.mode, liveSt && liveSt.kind, liveSt && liveSt.title, liveSt && liveSt.by].join('|');
+    repaintLive = () => { const s = calc(); if (s === liveSig) return; liveSig = s; paintLive(); };
+    repaintLive();
+    unsubs.push(() => { repaintLive = null; leaveWatch(); liveBox = null; });
+  }
+  function paintLive() {
+    if (!liveBox) return; leaveWatch(); liveBox.innerHTML = '';
+    const live = isLiveNow(liveSt);
+    if (hostS) return paintHost();
+    if (isAdmin() && !(live && liveSt.by !== username)) return paintStart();
+    if (!live) { liveBox.appendChild(el('div', 'gd-empty', 'She is not live right now. When she goes live, a red LIVE NOW badge appears on every page. Keep the site open.')); return; }
+    paintWatch();
+  }
+
+  /* ---------- viewer ---------- */
+  function paintWatch() {
+    const st = liveSt, wrap = el('div', 'gd-livepad'); liveBox.appendChild(wrap);
+    const head = el('div', 'gd-note'); head.textContent = '● LIVE · ' + (st.title || 'Goddess Drsika'); head.style.color = '#fca5a5'; wrap.appendChild(head);
+    const stage = el('div', 'gd-stage'); wrap.appendChild(stage);
+    if (st.mode === 'link') {
+      const url = (liveRoomUrl || ''); const id = ytId(url);
+      if (id) { const f = document.createElement('iframe'); f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?autoplay=1&playsinline=1'; f.allow = 'autoplay; fullscreen; picture-in-picture'; f.allowFullscreen = true; f.className = 'gd-vid'; f.style.cssText = 'aspect-ratio:16/9;border:0'; f.referrerPolicy = 'strict-origin-when-cross-origin'; stage.appendChild(f); }
+      else if (safeUrl(url)) { const a = el('a', 'gd-btn gd-gold', 'Open the live stream ↗'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; stage.appendChild(a); }
+      else stage.appendChild(el('div', 'gd-empty', 'Loading the stream…'));
+    } else {
+      const audio = st.kind === 'audio';
+      const b = el('button', 'gd-btn gd-gold', audio ? '🎧 Listen live' : '▶ Watch live'); b.type = 'button'; b.style.cssText = 'margin:30px;font-size:14px;padding:14px 26px';
+      b.onclick = () => joinRtc(stage, st).catch((e) => { console.warn(e); stage.innerHTML = ''; stage.appendChild(el('div', 'gd-empty', 'Could not join the live. Please try again.')); });
+      stage.appendChild(b);
+    }
+    liveChat(wrap);
+  }
+  async function joinRtc(stage, st) {
+    dropViewer(); const cfg = LC(), ref = roomRef().collection('viewers').doc(user.uid), audioOnly = st.kind === 'audio';
+    if (!window.RTCPeerConnection) { stage.innerHTML = ''; stage.appendChild(el('div', 'gd-empty', 'This browser cannot play live video. Try Chrome.')); return; }
+    stage.innerHTML = ''; const media = document.createElement(audioOnly ? 'audio' : 'video'); media.autoplay = true; media.playsInline = true; if (!audioOnly) media.className = 'gd-vid';
+    stage.appendChild(media); if (audioOnly) { const eq = el('div', 'gd-eq'); eq.innerHTML = '<i></i><i></i><i></i><i></i><i></i>'; stage.appendChild(eq); }
+    const status = el('div', 'gd-statline', 'Connecting…'); stage.appendChild(status);
+    const pc = new RTCPeerConnection({ iceServers: cfg.iceServers }), S = viewerS = { pc, ref, media, applied: new Set(), gotOffer: false, remoteSet: false, closed: false };
+    pc.ontrack = (e) => { media.srcObject = e.streams[0]; const p = media.play(); status.textContent = ''; if (p && p.catch) p.catch(() => { status.textContent = 'Tap the screen to start the sound'; stage.onclick = () => { media.play(); status.textContent = ''; }; }); };
+    pc.onicecandidate = (e) => { if (e.candidate) ref.update({ viewCand: fb.firestore.FieldValue.arrayUnion(JSON.stringify(e.candidate)) }).catch(() => {}); };
+    pc.onconnectionstatechange = () => {
+      if (S.closed) return; const c = pc.connectionState;
+      if (c === 'connected') status.textContent = ''; else if (c === 'disconnected') status.textContent = 'Reconnecting…';
+      else if (c === 'failed') { status.textContent = ''; const r = el('button', 'gd-btn gd-sm', 'Connection failed. Tap to retry'); r.type = 'button'; r.onclick = () => forceLive(); status.appendChild(r); }
+    };
+    await ref.delete().catch(() => {}); await ref.set({ username, joinedAt: ts() });
+    S.unsub = ref.onSnapshot(async (d) => {
+      if (S.closed || !d.exists) return; const v = d.data();
+      if (v.full) { status.textContent = 'The live room is full right now. Try again in a moment.'; return; }
+      if (v.offer && !S.gotOffer) {
+        S.gotOffer = true; await pc.setRemoteDescription(JSON.parse(v.offer)); S.remoteSet = true;
+        const ans = await pc.createAnswer(); await pc.setLocalDescription(ans); await ref.update({ answer: JSON.stringify(pc.localDescription) });
+      }
+      if (S.remoteSet) (v.hostCand || []).forEach((c) => { if (!S.applied.has(c)) { S.applied.add(c); pc.addIceCandidate(JSON.parse(c)).catch(() => {}); } });
+    }, () => {});
+    setTimeout(() => { if (!S.closed && !S.gotOffer) status.textContent = 'Waiting for the Goddess’s phone… (she must keep her screen open)'; }, 8000);
+  }
+
+  /* ---------- broadcaster ---------- */
+  let liveRoomUrl = '', roomUnsub = null;
+  function paintStart() {
+    const wrap = el('div', 'gd-livepad'); liveBox.appendChild(wrap); const h = el('div', 'gd-h', 'Go live for members'); h.style.marginTop = '0'; wrap.appendChild(h);
+    let mode = 'video'; const chips = el('div', 'gd-chips');
+    const title = el('input', 'gd-field'); title.placeholder = 'Title, e.g. Late night with the Goddess'; title.maxLength = 80; title.style.marginTop = '0';
+    const url = el('input', 'gd-field'); url.type = 'url'; url.placeholder = 'https://youtube.com/live/… (unlisted live link)'; url.style.marginTop = '0'; url.classList.add('hidden');
+    [['video', 'Video from this phone'], ['audio', 'Audio only'], ['link', 'Stream link (big audience)']].forEach(([k, l]) => { const c = el('button', 'gd-chip' + (k === mode ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { mode = k; $$('.gd-chip', chips).forEach((x) => x.classList.toggle('on', x === c)); url.classList.toggle('hidden', k !== 'link'); }; chips.appendChild(c); });
+    const go = el('button', 'gd-btn gd-gold', '● Go live now'); go.type = 'button'; go.style.padding = '14px';
+    const err = el('div', 'gd-err');
+    wrap.append(chips, title, url, go, err);
+    wrap.appendChild(el('div', 'gd-note', 'Phone live: keep this screen open and awake, do not switch apps, and plug in the charger. Only logged-in members can see or hear you. Best for about ' + LC().maxVideo + ' watching video or ' + LC().maxAudio + ' listening to audio. For all 100 at once, start an unlisted live on YouTube and use “Stream link”.'));
+    go.onclick = async () => {
+      err.textContent = ''; go.disabled = true; go.textContent = 'Starting…';
+      try { await goLive(mode, title.value.trim() || 'Live with the Goddess', url.value.trim()); }
+      catch (e) { console.warn(e); err.textContent = e && e.name === 'NotAllowedError' ? 'Allow the camera and microphone when the browser asks, then try again.' : e && e.name === 'NotFoundError' ? 'No camera or microphone found.' : (e && e.message) || 'Could not start the live.'; go.disabled = false; go.textContent = '● Go live now'; }
+    };
+  }
+  async function goLive(mode, title, url) {
+    if (mode === 'link') {
+      if (!ytId(url) && !safeUrl(url)) throw new Error('Paste the https:// link of your live stream.');
+      await roomRef().set({ mode: 'link', kind: 'video', title, url, startedAt: ts(), by: username });
+      await statRef().set({ on: true, mode: 'link', kind: 'video', title, startedAt: ts(), beat: ts(), by: username });
+      hostS = { link: true, url }; liveRoomUrl = url; updatePill(); forceLive(); return;
+    }
+    if (!navigator.mediaDevices || !window.RTCPeerConnection) throw new Error('This browser cannot go live. Use Chrome on your phone.');
+    const kind = mode === 'audio' ? 'audio' : 'video';
+    const stream = await navigator.mediaDevices.getUserMedia(kind === 'audio' ? { audio: true } : { audio: { echoCancellation: true, noiseSuppression: true }, video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 24, max: 30 } } });
+    try {
+      const olds = [].concat((await roomRef().collection('viewers').get()).docs, (await roomRef().collection('chat').get()).docs);
+      for (let i = 0; i < olds.length; i += 400) { const b = Live.db.batch(); olds.slice(i, i + 400).forEach((d) => b.delete(d.ref)); await b.commit(); }
+      await roomRef().set({ mode: 'rtc', kind, title, startedAt: ts(), by: username });
+      await statRef().set({ on: true, mode: 'rtc', kind, title, startedAt: ts(), beat: ts(), by: username });
+    } catch (e) { stream.getTracks().forEach((t) => t.stop()); throw e; }
+    const h = hostS = { stream, kind, peers: {}, facing: 'user', max: kind === 'audio' ? LC().maxAudio : LC().maxVideo };
+    h.timer = setInterval(() => statRef().update({ beat: ts() }).catch(() => {}), 20000);
+    h.unsub = roomRef().collection('viewers').onSnapshot((s) => hostViewers(s), (e) => console.warn(e));
+    try { if (navigator.wakeLock) { h.wake = await navigator.wakeLock.request('screen'); } } catch (e) {}
+    stream.getTracks().forEach((t) => { t.onended = () => GD.toast('Your camera or microphone stopped. Tap End live and start again.'); });
+    updatePill(); forceLive();
+  }
+  function hostViewers(s) {
+    const h = hostS; if (!h || h.link) return; const ids = new Set();
+    s.forEach((d) => {
+      const id = d.id, v = d.data({ serverTimestamps: 'estimate' }); ids.add(id); const j = tms(v.joinedAt); let p = h.peers[id];
+      if (p && j && p.j !== j) { closePeer(id); p = null; }
+      if (!p) { if (v.joinedAt && !v.offer) startPeer(id, j); return; }
+      if (p.pc && v.answer && !p.ans) { p.ans = true; p.pc.setRemoteDescription(JSON.parse(v.answer)).then(() => { p.remote = true; applyCands(p, v); }).catch(() => {}); }
+      if (p.pc && p.remote) applyCands(p, v);
+    });
+    Object.keys(h.peers).forEach((id) => { if (!ids.has(id)) closePeer(id); }); hostStats();
+  }
+  function applyCands(p, v) { (v.viewCand || []).forEach((c) => { if (!p.seen.has(c)) { p.seen.add(c); p.pc.addIceCandidate(JSON.parse(c)).catch(() => {}); } }); }
+  async function startPeer(id, j) {
+    const h = hostS, ref = roomRef().collection('viewers').doc(id);
+    if (Object.keys(h.peers).filter((k) => h.peers[k].pc).length >= h.max) { h.peers[id] = { j }; ref.update({ full: true }).catch(() => {}); return; }
+    const pc = new RTCPeerConnection({ iceServers: LC().iceServers }), p = h.peers[id] = { pc, j, ans: false, remote: false, seen: new Set() };
+    h.stream.getTracks().forEach((t) => pc.addTrack(t, h.stream));
+    pc.getSenders().forEach((sn) => { try { if (sn.track && sn.track.kind === 'video') { const prm = sn.getParameters(); if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}]; prm.encodings[0].maxBitrate = LC().videoKbps * 1000; sn.setParameters(prm).catch(() => {}); } } catch (e) {} });
+    pc.onicecandidate = (e) => { if (e.candidate) ref.update({ hostCand: fb.firestore.FieldValue.arrayUnion(JSON.stringify(e.candidate)) }).catch(() => {}); };
+    pc.onconnectionstatechange = () => hostStats();
+    try { const off = await pc.createOffer(); await pc.setLocalDescription(off); await ref.update({ offer: JSON.stringify(pc.localDescription) }); } catch (e) { closePeer(id); }
+  }
+  function closePeer(id) { const h = hostS; if (!h || !h.peers[id]) return; try { h.peers[id].pc && h.peers[id].pc.close(); } catch (e) {} delete h.peers[id]; hostStats(); }
+  function hostStats() {
+    const h = hostS; if (!h || !h.statEl) return; const n = Object.keys(h.peers).filter((k) => h.peers[k].pc && h.peers[k].pc.connectionState === 'connected').length, w = Object.keys(h.peers).filter((k) => h.peers[k].pc).length;
+    h.statEl.textContent = '● LIVE · ' + n + ' watching' + (w > n ? ' (' + (w - n) + ' connecting)' : '') + ' · max ' + h.max;
+  }
+  function paintHost() {
+    const h = hostS, wrap = el('div', 'gd-livepad'); liveBox.appendChild(wrap);
+    const end = el('button', 'gd-btn gd-danger', '■ End live'); end.type = 'button'; end.onclick = () => { if (confirm('End the live for everyone?')) endLive(); };
+    if (h.link) { wrap.append(el('div', 'gd-note', 'Your stream link is shown to logged-in members: ' + h.url), end); liveChat(wrap); return; }
+    const stage = el('div', 'gd-stage'); wrap.appendChild(stage);
+    if (h.kind === 'video') { const v = document.createElement('video'); v.className = 'gd-vid gd-self'; v.muted = true; v.playsInline = true; v.autoplay = true; v.srcObject = h.stream; stage.appendChild(v); v.play().catch(() => {}); }
+    else { const eq = el('div', 'gd-eq'); eq.innerHTML = '<i></i><i></i><i></i><i></i><i></i>'; stage.appendChild(eq); }
+    h.statEl = el('div', 'gd-note'); h.statEl.style.color = '#fca5a5'; wrap.appendChild(h.statEl); hostStats();
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+    const mic = el('button', 'gd-btn gd-sm', '🎤 Mute'); mic.type = 'button'; mic.onclick = () => { const t = h.stream.getAudioTracks(); const on = !(t[0] && t[0].enabled); t.forEach((x) => (x.enabled = on)); mic.textContent = on ? '🎤 Mute' : '🔇 Unmute'; };
+    row.appendChild(mic);
+    if (h.kind === 'video') {
+      const cam = el('button', 'gd-btn gd-sm', '📷 Camera off'); cam.type = 'button'; cam.onclick = () => { const t = h.stream.getVideoTracks(); const on = !(t[0] && t[0].enabled); t.forEach((x) => (x.enabled = on)); cam.textContent = on ? '📷 Camera off' : '📷 Camera on'; };
+      const flip = el('button', 'gd-btn gd-sm', '🔄 Flip camera'); flip.type = 'button'; flip.onclick = async () => {
+        try { const nf = h.facing === 'user' ? 'environment' : 'user'; const ns = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nf }, width: { ideal: 720 }, height: { ideal: 1280 } } }); const nt = ns.getVideoTracks()[0];
+          h.stream.getVideoTracks().forEach((t) => { t.stop(); h.stream.removeTrack(t); }); h.stream.addTrack(nt); h.facing = nf;
+          Object.keys(h.peers).forEach((k) => { const pc = h.peers[k].pc; if (pc) pc.getSenders().forEach((sn) => { if (sn.track && sn.track.kind === 'video') sn.replaceTrack(nt); }); });
+          const v = $('.gd-self', stage); if (v) v.srcObject = h.stream; } catch (e) { GD.toast('Could not switch the camera.'); }
+      };
+      row.append(cam, flip);
+    }
+    row.appendChild(end); wrap.appendChild(row); liveChat(wrap);
+  }
+  async function endLive() {
+    const h = hostS; if (!h) return; hostS = null; clearInterval(h.timer); try { h.unsub && h.unsub(); } catch (e) {}
+    Object.keys(h.peers || {}).forEach((k) => { try { h.peers[k].pc && h.peers[k].pc.close(); } catch (e) {} });
+    try { h.stream && h.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); } catch (e) {} try { h.wake && h.wake.release(); } catch (e) {}
+    try { await statRef().set({ on: false, endedAt: ts(), by: username }); } catch (e) { GD.toast('Could not update the live status. Check your connection.'); }
+    try { const vs = await roomRef().collection('viewers').get(); const b = Live.db.batch(); vs.docs.forEach((d) => b.delete(d.ref)); await b.commit(); } catch (e) {}
+    updatePill(); forceLive(); GD.toast('Live ended.');
+  }
+
   /* ====================================================================== public hooks used by the main script */
   const API = {
     init(gd) {
@@ -600,7 +835,7 @@
       CFG.accounts = Object.assign({ superAdmin: 'superadmin', goddess: 'drsika' }, CFG.accounts || {});
       buildShells(); heroVideo(); labels();
       if (!Live.ready || !Live.auth) { if (CFG.requireLogin) openLogin('The login service could not be reached. Please reload.'); return; }
-      startDrops(); startWishes(); Live.auth.onAuthStateChanged(onAuth);
+      startDrops(); startWishes(); startLiveWatch(); Live.auth.onAuthStateChanged(onAuth);
       if (CFG.requireLogin && !Live.auth.currentUser) openLogin();
       $('#gd-login-form').addEventListener('submit', () => { wasLoginAttempt = true; });
     },
