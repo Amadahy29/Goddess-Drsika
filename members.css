@@ -149,3 +149,12 @@ body.gd-noscroll { overflow: hidden; }
 .gd-tipban{margin:8px 0;padding:10px 14px;border-radius:12px;background:linear-gradient(135deg,#7a5a10,#d4af37);color:#111;font-weight:700;font-size:13px;text-align:center;animation:gdpop .4s ease}
 @keyframes gdpop{from{transform:scale(.92);opacity:0}to{transform:none;opacity:1}}
 .gd-me{border-color:rgba(212,175,55,.6)!important;background:rgba(212,175,55,.08)}
+
+.gd-tipmeter{margin:8px 0;padding:8px 38px 8px 12px;border-radius:12px;border:1px solid rgba(212,175,55,.5);background:rgba(212,175,55,.1);font-size:12px;font-weight:600;color:#F5E296;position:relative;box-sizing:border-box}
+.gd-tipmeter .gd-x{position:absolute;top:4px;right:6px;font-size:14px}
+.gd-pulse{animation:gdpulse .9s ease}
+@keyframes gdpulse{0%{transform:scale(1);box-shadow:0 0 0 0 rgba(212,175,55,.7)}40%{transform:scale(1.03);box-shadow:0 0 0 10px rgba(212,175,55,0)}100%{transform:scale(1)}}
+
+.gd-rec{margin:14px 12px;padding:12px;border-radius:12px;border:1px dashed rgba(255,255,255,.18);background:rgba(255,255,255,.03);box-sizing:border-box}
+.gd-recstat{margin-top:8px;font-size:12px;color:#9ca3af}
+.gd-recstat.on{color:#fca5a5;font-weight:700}

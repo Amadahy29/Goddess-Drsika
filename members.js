@@ -711,7 +711,7 @@
   }
   const stopChat = () => { if (chatUnsub) { try { chatUnsub(); } catch (e) {} chatUnsub = null; } };
   function dropViewer() {
-    const S = viewerS; viewerS = null; if (!S) return; S.closed = true;
+    const S = viewerS; viewerS = null; if (!S) return; S.closed = true; if (REC.rec) recStop(); else setTimeout(paintRecBar, 0);
     if (S.agora) { try { S.client.leave(); } catch (e) {} try { S.media.innerHTML = ''; } catch (e) {} if (user) S.ref.delete().catch(() => {}); return; }
     try { S.unsub && S.unsub(); } catch (e) {} try { S.pc.close(); } catch (e) {} try { S.media.srcObject = null; } catch (e) {}
     if (user) S.ref.delete().catch(() => {});
@@ -732,12 +732,27 @@
     const link = GD.upiLink(amount, 'Tribute ' + code);
     if (GD.isMobile) { window.location.href = link; } else { GD.copy && GD.copy(CFG.upi.id); GD.toast('Open this site on your phone to pay. UPI ID copied.'); }
   }
+  let audioCtx = null;
+  const sndOn = () => { try { return localStorage.getItem('gd-snd') !== '0'; } catch (e) { return true; } };
+  function unlockAudio() { try { if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); } if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) {} }
+  ['pointerdown', 'touchend', 'keydown'].forEach((ev) => document.addEventListener(ev, unlockAudio, { passive: true }));
+  function coinSound() {
+    if (!sndOn()) return; unlockAudio(); const c = audioCtx; if (!c || c.state !== 'running') return;
+    try { const t = c.currentTime; [[987.8, 0], [1318.5, 0.1], [1975.5, 0.2]].forEach(([f, d]) => { const o = c.createOscillator(), g = c.createGain(); o.type = 'square'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.16, t + d + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + d + (d > 0.15 ? 0.6 : 0.3)); o.connect(g); g.connect(c.destination); o.start(t + d); o.stop(t + d + 0.65); }); } catch (e) {}
+  }
   function tipBanner(parent) {
-    const ban = el('div', 'gd-tipban hidden'); parent.insertBefore(ban, parent.firstChild); let first = true, seen = null, tm = null;
-    const un = Live.db.collection('tributes').orderBy('ts', 'desc').limit(1).onSnapshot((s) => {
+    const meter = el('div', 'gd-tipmeter hidden'), txt = el('span', '', ''), snd = el('button', 'gd-x', sndOn() ? '🔔' : '🔕'); snd.type = 'button'; snd.setAttribute('aria-label', 'Tribute sound on or off');
+    snd.onclick = () => { const on = !sndOn(); try { localStorage.setItem('gd-snd', on ? '1' : '0'); } catch (e) {} snd.textContent = on ? '🔔' : '🔕'; if (on) { unlockAudio(); coinSound(); } };
+    meter.append(txt, snd);
+    const ban = el('div', 'gd-tipban hidden'); parent.insertBefore(meter, parent.firstChild); parent.insertBefore(ban, parent.firstChild);
+    let first = true, seen = null, tm = null;
+    const un = Live.db.collection('tributes').orderBy('ts', 'desc').limit(100).onSnapshot((s) => {
+      const start = tms(liveSt && liveSt.startedAt) || (Date.now() - 6 * 3600e3); let sum = 0, n = 0, who = {};
+      s.forEach((d) => { const v = d.data({ serverTimestamps: 'estimate' }); if (v.live && tms(v.ts) >= start - 5000) { sum += Number(v.amount) || 0; n++; who[v.username] = 1; } });
+      if (n) { txt.textContent = '💛 This live: ' + GD.money(sum) + ' from ' + Object.keys(who).length + (Object.keys(who).length === 1 ? ' devotee' : ' devotees'); meter.classList.remove('hidden'); meter.classList.remove('gd-pulse'); void meter.offsetWidth; if (!first) meter.classList.add('gd-pulse'); } else meter.classList.add('hidden');
       const d = s.docs[0]; if (!d) { first = false; return; } const v = d.data({ serverTimestamps: 'estimate' });
       if (first) { first = false; seen = d.id; return; } if (d.id === seen) return; seen = d.id;
-      ban.textContent = '💛 ' + v.username + ' sent ' + GD.money(v.amount || 0); ban.classList.remove('hidden'); clearTimeout(tm); tm = setTimeout(() => ban.classList.add('hidden'), 9000);
+      ban.textContent = '💛 ' + v.username + ' sent ' + GD.money(v.amount || 0); ban.classList.remove('hidden'); coinSound(); clearTimeout(tm); tm = setTimeout(() => ban.classList.add('hidden'), 9000);
     }, () => {});
     return () => { try { un(); } catch (e) {} clearTimeout(tm); };
   }
@@ -769,13 +784,105 @@
     unsubs.push(() => { repaintLive = null; leaveWatch(); liveBox = null; });
   }
   function paintLive() {
-    if (!liveBox) return; leaveWatch(); liveBox.innerHTML = '';
+    if (!liveBox) return; leaveWatch(); liveBox.innerHTML = ''; recBarEl = null; recListEl = null;
     const live = isLiveNow(liveSt);
     if (hostS) return paintHost();
     if (isAdmin() && !(live && liveSt.by !== username)) return paintStart();
     if (!live) { liveBox.appendChild(el('div', 'gd-empty', 'She is not live right now. When she goes live, a red LIVE NOW badge appears on every page. Keep the site open.')); return; }
-    paintWatch();
+    paintWatch(); recPanel(liveBox);
   }
+
+
+  /* ====================================================================== private recording (super admin only)
+     Recorded on the super admin's own phone from what he is watching. Nothing is written to Firestore and
+     nobody else's screen changes. Chunks are kept in IndexedDB so a recording survives a crash or a closed tab. */
+  const REC = { rec: null, sid: null, seq: 0, mime: '', t0: 0, pending: [], mem: [], userStop: false, part: 0, getStream: null, audioOnly: false, title: '' };
+  const recPref = (k, d) => { try { const v = localStorage.getItem('gd-rec-' + k); return v == null ? d : v; } catch (e) { return d; } };
+  const recSet = (k, v) => { try { localStorage.setItem('gd-rec-' + k, v); } catch (e) {} };
+  let recDb = null;
+  function idb() {
+    if (recDb) return recDb;
+    recDb = new Promise((res, rej) => { try { const r = indexedDB.open('gd-rec', 1); r.onupgradeneeded = () => r.result.createObjectStore('c', { autoIncrement: true }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } });
+    return recDb;
+  }
+  const idbTx = (mode, fn) => idb().then((d) => new Promise((res, rej) => { const t = d.transaction('c', mode), st = t.objectStore('c'); const out = fn(st); t.oncomplete = () => res(out && out.result !== undefined ? out.result : undefined); t.onerror = () => rej(t.error); }));
+  const idbPut = (v) => idbTx('readwrite', (st) => st.add(v));
+  const idbAll = () => idb().then((d) => new Promise((res, rej) => { const out = []; const q = d.transaction('c', 'readonly').objectStore('c').openCursor(); q.onsuccess = () => { const c = q.result; if (c) { out.push({ key: c.key, v: c.value }); c.continue(); } else res(out); }; q.onerror = () => rej(q.error); }));
+  const idbDrop = (sid) => idb().then((d) => new Promise((res) => { const t = d.transaction('c', 'readwrite'), st = t.objectStore('c'); const q = st.openCursor(); q.onsuccess = () => { const c = q.result; if (c) { if (c.value.sid === sid) c.delete(); c.continue(); } }; t.oncomplete = () => res(); t.onerror = () => res(); }));
+  async function recSessions() {
+    let all = []; try { all = await idbAll(); } catch (e) {}
+    const by = {}; all.forEach(({ v }) => { const g = by[v.sid] || (by[v.sid] = { sid: v.sid, mime: v.mime, label: v.label || '', parts: [], bytes: 0 }); g.parts.push(v); g.bytes += v.blob.size; });
+    return Object.keys(by).map((k) => { const g = by[k]; g.parts.sort((a, b) => a.seq - b.seq); return g; }).sort((a, b) => (a.sid < b.sid ? 1 : -1));
+  }
+  const recExt = (m) => (/mp4/.test(m) ? (/^audio/.test(m) ? 'm4a' : 'mp4') : (/^audio/.test(m) ? 'weba' : 'webm'));
+  const recMime = (audio) => { const L = audio ? ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'] : ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']; return window.MediaRecorder && MediaRecorder.isTypeSupported ? (L.find((m) => MediaRecorder.isTypeSupported(m)) || '') : ''; };
+  function recName(g) { const d = new Date(Number(String(g.sid).slice(1)) || Date.now()), p = (n) => String(n).padStart(2, '0'); return 'Drsika-live-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + (g.label ? '-' + g.label : '') + '.' + recExt(g.mime); }
+  function recDownload(g) {
+    const blob = new Blob(g.parts.map((p) => p.blob), { type: (g.mime || 'video/webm').split(';')[0] }), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = recName(g); a.style.display = 'none'; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+  }
+  async function recFinish(sid) {
+    try { await Promise.all(REC.pending); } catch (e) {}
+    const g = (await recSessions()).find((x) => x.sid === sid);
+    if (g && g.bytes > 0) { recDownload(g); GD.toast('Recording saved to your phone (Downloads).'); } else if (REC.mem.length) { recDownload({ sid, mime: REC.mime, label: '', parts: REC.mem.map((b) => ({ blob: b })) }); REC.mem = []; }
+    paintRecList();
+  }
+  function recStart() {
+    if (role !== 'super' || REC.rec) return false;
+    const stream = REC.getStream && REC.getStream(); if (!stream || !stream.getTracks().length) { GD.toast('Nothing to record yet. Wait until the live is playing.'); return false; }
+    if (!window.MediaRecorder) { GD.toast('This browser cannot record. Use Chrome.'); return false; }
+    const wantAudio = recPref('mode', 'av') === 'audio' || !stream.getVideoTracks().length, src = wantAudio ? new MediaStream(stream.getAudioTracks()) : stream;
+    if (!src.getTracks().length) { GD.toast('Nothing to record yet.'); return false; }
+    const mime = recMime(wantAudio); let mr;
+    try { mr = new MediaRecorder(src, mime ? { mimeType: mime, videoBitsPerSecond: 1500000, audioBitsPerSecond: 96000 } : undefined); } catch (e) { GD.toast('This phone cannot record this live.'); return false; }
+    const sid = 'r' + Date.now(); Object.assign(REC, { rec: mr, sid, seq: 0, mime: mr.mimeType || mime || 'video/webm', t0: Date.now(), pending: [], userStop: false, audioOnly: wantAudio });
+    mr.ondataavailable = (e) => { if (!e.data || !e.data.size) return; const n = REC.seq++; REC.pending.push(idbPut({ sid, seq: n, mime: REC.mime, label: REC.part ? 'part' + (REC.part + 1) : '', blob: e.data }).catch(() => { REC.mem.push(e.data); })); };
+    mr.onstop = async () => {
+      const sidNow = sid, again = !REC.userStop && viewerS && !viewerS.closed; REC.rec = null; paintRecBar(); await recFinish(sidNow);
+      if (again) { REC.part++; setTimeout(() => { if (viewerS && !viewerS.closed && !REC.rec) recStart(); }, 800); } else REC.part = 0;
+    };
+    mr.onerror = () => { try { mr.stop(); } catch (e) {} };
+    mr.start(4000); try { navigator.vibrate && navigator.vibrate(60); } catch (e) {}
+    GD.toast('⏺ Recording started. Only you can see this.'); paintRecBar(); return true;
+  }
+  function recStop() { REC.userStop = true; const mr = REC.rec; if (mr && mr.state !== 'inactive') { try { mr.stop(); } catch (e) {} } else REC.rec = null; paintRecBar(); }
+  function recAuto(getStream) {
+    REC.getStream = getStream; paintRecBar(); if (role !== 'super' || recPref('auto', '0') !== '1' || REC.rec) return;
+    setTimeout(() => { if (viewerS && !viewerS.closed && !REC.rec) recStart(); }, 1800);
+  }
+  const fmtDur = (ms) => { const t = Math.floor(ms / 1000), p = (n) => String(n).padStart(2, '0'); return p(Math.floor(t / 3600)) + ':' + p(Math.floor(t % 3600 / 60)) + ':' + p(t % 60); };
+  let recBarEl = null, recTick = null, recListEl = null;
+  function paintRecBar() {
+    if (!recBarEl || !recBarEl.isConnected) { recBarEl = null; clearInterval(recTick); recTick = null; return; }
+    const on = !!REC.rec, can = !!(viewerS && !viewerS.closed) || on; recBarEl.innerHTML = '';
+    const b = el('button', 'gd-btn gd-sm ' + (on ? '' : 'gd-gold'), on ? '⏹ Stop and save' : '⏺ Record privately'); b.type = 'button'; b.disabled = !can; b.onclick = () => { on ? recStop() : recStart(); };
+    const m = el('button', 'gd-chip' + (recPref('mode', 'av') === 'audio' ? ' on' : ''), 'Audio only'); m.type = 'button'; m.disabled = on; m.onclick = () => { recSet('mode', recPref('mode', 'av') === 'audio' ? 'av' : 'audio'); paintRecBar(); };
+    const a = el('button', 'gd-chip' + (recPref('auto', '0') === '1' ? ' on' : ''), 'Auto-record when I watch'); a.type = 'button'; a.onclick = () => { recSet('auto', recPref('auto', '0') === '1' ? '0' : '1'); paintRecBar(); };
+    const row = el('div', 'gd-chips'); row.append(b, m, a); recBarEl.appendChild(row);
+    const st = el('div', 'gd-recstat'); recBarEl.appendChild(st);
+    const upd = () => { st.textContent = REC.rec ? '⏺ REC ' + fmtDur(Date.now() - REC.t0) + (REC.audioOnly ? ' · audio' : ' · video') + ' · only you can see this' : (can ? 'Ready. Tap Record, or turn on auto-record.' : 'Tap Watch live first, then you can record.'); st.classList.toggle('on', !!REC.rec); };
+    upd(); clearInterval(recTick); recTick = REC.rec ? setInterval(() => { if (!recBarEl || !recBarEl.isConnected) { clearInterval(recTick); return; } upd(); }, 1000) : null;
+  }
+  async function paintRecList() {
+    if (!recListEl || !recListEl.isConnected) return; const box = recListEl, list = await recSessions(); box.innerHTML = '';
+    if (!list.length) return; box.appendChild(el('div', 'gd-h', 'Recordings kept on this phone'));
+    list.forEach((g) => {
+      const row = el('div', 'gd-item'), mid = el('div', 'gd-mid'); mid.append(el('b', '', recName(g)), el('span', '', (g.bytes / 1048576).toFixed(1) + ' MB'));
+      const sv = el('button', 'gd-btn gd-sm gd-gold', 'Save'); sv.type = 'button'; sv.onclick = () => recDownload(g);
+      const dl = el('button', 'gd-btn gd-sm', 'Delete'); dl.type = 'button'; dl.onclick = async () => { if (confirm('Delete this recording from the app? Save it first if you want to keep it.')) { await idbDrop(g.sid); paintRecList(); } };
+      row.append(mid, sv, dl); box.appendChild(row);
+    });
+    box.appendChild(el('div', 'gd-note', 'A copy is saved to your Downloads when a live ends. These copies stay here as a backup until you delete them.'));
+  }
+  function recPanel(parent) {
+    if (role !== 'super') return;
+    const wrap = el('div', 'gd-rec'); wrap.appendChild(el('div', 'gd-h', '🔒 Private recording (only you)'));
+    recBarEl = el('div'); wrap.appendChild(recBarEl);
+    wrap.appendChild(el('div', 'gd-note', 'Records what you are watching onto this phone. Keep this page open while recording. Nothing is sent to the server and no one else is told. A saved file goes to your Downloads when the live ends or you tap Stop. YouTube “Stream link” lives cannot be recorded here.'));
+    recListEl = el('div'); wrap.appendChild(recListEl); parent.appendChild(wrap); paintRecBar(); paintRecList();
+  }
+  window.addEventListener('beforeunload', (e) => { if (REC.rec) { e.preventDefault(); e.returnValue = ''; } });
 
   /* ---------- viewer ---------- */
   function paintWatch() {
@@ -808,12 +915,14 @@
     const A = await loadAgora(); const rd = await roomRef().get(); const room = rd.exists ? rd.data() : {}, channel = room.channel, token = room.token || null;
     if (!channel) throw new Error('The live room is not ready yet.');
     const client = A.createClient({ mode: 'live', codec: 'vp8' }), ref = roomRef().collection('viewers').doc(user.uid);
-    const S = viewerS = { agora: true, client, ref, media: box, closed: false };
+    const S = viewerS = { agora: true, client, ref, media: box, closed: false, remote: {} };
+    const agStream = () => { const ts = []; ['v', 'a'].forEach((k) => { const t = S.remote[k]; try { if (t) ts.push(t.getMediaStreamTrack()); } catch (e) {} }); return new MediaStream(ts); };
     try { A.onAudioAutoplayFailed = () => { status.textContent = 'Tap the screen to start the sound'; stage.onclick = () => { status.textContent = ''; stage.onclick = null; }; }; } catch (e) {}
     client.on('user-published', async (u, type) => {
       try { await client.subscribe(u, type); } catch (e) { return; } if (S.closed) return;
-      if (type === 'video' && u.videoTrack) { box.innerHTML = ''; u.videoTrack.play(box); status.textContent = ''; }
-      if (type === 'audio' && u.audioTrack) { u.audioTrack.play(); if (audioOnly) status.textContent = ''; }
+      if (type === 'video' && u.videoTrack) { box.innerHTML = ''; u.videoTrack.play(box); S.remote.v = u.videoTrack; status.textContent = ''; }
+      if (type === 'audio' && u.audioTrack) { u.audioTrack.play(); S.remote.a = u.audioTrack; if (audioOnly) status.textContent = ''; }
+      recAuto(agStream);
     });
     client.on('user-unpublished', (u, type) => { if (S.closed) return; if (type === 'video') box.innerHTML = ''; status.textContent = 'The Goddess paused for a moment…'; });
     client.on('connection-state-change', (cur) => { if (S.closed) return; if (cur === 'RECONNECTING') status.textContent = 'Reconnecting…'; });
@@ -828,7 +937,7 @@
     stage.appendChild(media); if (audioOnly) { const eq = el('div', 'gd-eq'); eq.innerHTML = '<i></i><i></i><i></i><i></i><i></i>'; stage.appendChild(eq); }
     const status = el('div', 'gd-statline', 'Connecting…'); stage.appendChild(status);
     const pc = new RTCPeerConnection({ iceServers: cfg.iceServers }), S = viewerS = { pc, ref, media, applied: new Set(), gotOffer: false, remoteSet: false, closed: false };
-    pc.ontrack = (e) => { media.srcObject = e.streams[0]; const p = media.play(); status.textContent = ''; if (p && p.catch) p.catch(() => { status.textContent = 'Tap the screen to start the sound'; stage.onclick = () => { media.play(); status.textContent = ''; }; }); };
+    pc.ontrack = (e) => { media.srcObject = e.streams[0]; recAuto(() => media.srcObject); const p = media.play(); status.textContent = ''; if (p && p.catch) p.catch(() => { status.textContent = 'Tap the screen to start the sound'; stage.onclick = () => { media.play(); status.textContent = ''; }; }); };
     pc.onicecandidate = (e) => { if (e.candidate) ref.update({ viewCand: fb.firestore.FieldValue.arrayUnion(JSON.stringify(e.candidate)) }).catch(() => {}); };
     pc.onconnectionstatechange = () => {
       if (S.closed) return; const c = pc.connectionState;
