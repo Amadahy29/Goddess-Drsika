@@ -11,6 +11,9 @@ window.SITE_OVERRIDES = {
   // PAYMENTS: UPI ID that receives tributes and photo-copy purchases (double-check every character).
   upi: { id: "Drsikagulwani123@okhdfcbank", name: "Goddess Drsika" },
   currency: "₹",
+
+  // LIVE with Agora (big audience). Paste your Agora App ID between the quotes. Leave "" to keep Agora switched off.
+  live: { agoraAppId: "870033e8cc514be1a19687c2e8d073c9" },
   dm: "https://x.com/GoddessDrsikaa",      // where buyers send their payment screenshot
 
   // LIVE comments & likes for everyone: paste your Firebase web config (see SETUP.md). null = demo mode.
