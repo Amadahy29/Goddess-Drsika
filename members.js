@@ -611,6 +611,18 @@
     iceServers: [{ urls: 'stun:stun.l.google.com:19302' },
       { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' }] };
   const LC = () => Object.assign({}, LIVE_DEFAULTS, CFG.live || {});
+  const AGORA_SDK = 'https://download.agora.io/sdk/release/AgoraRTC_N-4.24.8.js';
+  const agoraOn = () => !!(LC().agoraAppId && String(LC().agoraAppId).trim());
+  function loadAgora() {
+    if (window.AgoraRTC) return Promise.resolve(window.AgoraRTC);
+    return new Promise((res, rej) => {
+      const sc = document.createElement('script'); sc.src = LC().agoraSdkUrl || AGORA_SDK; sc.async = true;
+      sc.onload = () => (window.AgoraRTC ? res(window.AgoraRTC) : rej(new Error('The Agora service did not start.')));
+      sc.onerror = () => rej(new Error('Could not load the Agora video service. Check the internet and try again.'));
+      document.head.appendChild(sc);
+    });
+  }
+  const agoraMsg = (e) => { const m = (e && (e.code || e.message)) || ''; if (/NotAllowed|PERMISSION/i.test(String(e && e.name) + m)) return 'Allow the camera and microphone when the browser asks, then try again.'; if (/NotFound|DEVICE_NOT_FOUND/i.test(String(e && e.name) + m)) return 'No camera or microphone found.'; if (/INVALID_VENDOR_KEY|CAN_NOT_GET_GATEWAY|DYNAMIC_KEY|INVALID_OPERATION|OPERATION_ABORTED/i.test(m) && /VENDOR|GATEWAY|KEY/i.test(m)) return 'Agora refused the App ID. In the Agora Console, open your project and make sure it uses the App ID only (no certificate), and that the App ID in config.js is exact.'; return 'Agora live could not start: ' + ((e && (e.message || e.code)) || 'unknown error'); };
   let liveSt = null, hostS = null, viewerS = null, repaintLive = null, liveBox = null, liveSig = null, chatUnsub = null, pendingTab = null;
   const roomRef = () => Live.db.collection('liveRoom').doc('now');
   const statRef = () => Live.db.collection('liveStatus').doc('now');
@@ -644,6 +656,7 @@
   const stopChat = () => { if (chatUnsub) { try { chatUnsub(); } catch (e) {} chatUnsub = null; } };
   function dropViewer() {
     const S = viewerS; viewerS = null; if (!S) return; S.closed = true;
+    if (S.agora) { try { S.client.leave(); } catch (e) {} try { S.media.innerHTML = ''; } catch (e) {} if (user) S.ref.delete().catch(() => {}); return; }
     try { S.unsub && S.unsub(); } catch (e) {} try { S.pc.close(); } catch (e) {} try { S.media.srcObject = null; } catch (e) {}
     if (user) S.ref.delete().catch(() => {});
   }
@@ -693,6 +706,11 @@
       if (id) { const f = document.createElement('iframe'); f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?autoplay=1&playsinline=1'; f.allow = 'autoplay; fullscreen; picture-in-picture'; f.allowFullscreen = true; f.className = 'gd-vid'; f.style.cssText = 'aspect-ratio:16/9;border:0'; f.referrerPolicy = 'strict-origin-when-cross-origin'; stage.appendChild(f); }
       else if (safeUrl(url)) { const a = el('a', 'gd-btn gd-gold', 'Open the live stream ↗'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; stage.appendChild(a); }
       else stage.appendChild(el('div', 'gd-empty', 'Loading the stream…'));
+    } else if (st.mode === 'agora') {
+      const audio = st.kind === 'audio';
+      const b = el('button', 'gd-btn gd-gold', audio ? '🎧 Listen live' : '▶ Watch live'); b.type = 'button'; b.style.cssText = 'margin:30px;font-size:14px;padding:14px 26px';
+      b.onclick = () => joinAgora(stage, st).catch((e) => { console.warn(e); dropViewer(); stage.innerHTML = ''; stage.appendChild(el('div', 'gd-empty', agoraMsg(e).replace('Agora live could not start', 'Could not join the live'))); });
+      stage.appendChild(b);
     } else {
       const audio = st.kind === 'audio';
       const b = el('button', 'gd-btn gd-gold', audio ? '🎧 Listen live' : '▶ Watch live'); b.type = 'button'; b.style.cssText = 'margin:30px;font-size:14px;padding:14px 26px';
@@ -700,6 +718,27 @@
       stage.appendChild(b);
     }
     liveChat(wrap);
+  }
+  async function joinAgora(stage, st) {
+    dropViewer(); const audioOnly = st.kind === 'audio'; stage.innerHTML = '';
+    const box = el('div', 'gd-agbox'); box.style.cssText = audioOnly ? 'min-height:60px' : 'width:100%;height:62vh;background:#000'; stage.appendChild(box);
+    if (audioOnly) { const eq = el('div', 'gd-eq'); eq.innerHTML = '<i></i><i></i><i></i><i></i><i></i>'; stage.appendChild(eq); }
+    const status = el('div', 'gd-statline', 'Connecting…'); stage.appendChild(status);
+    const A = await loadAgora(); const rd = await roomRef().get(); const channel = rd.exists && rd.data().channel;
+    if (!channel) throw new Error('The live room is not ready yet.');
+    const client = A.createClient({ mode: 'live', codec: 'vp8' }), ref = roomRef().collection('viewers').doc(user.uid);
+    const S = viewerS = { agora: true, client, ref, media: box, closed: false };
+    try { A.onAudioAutoplayFailed = () => { status.textContent = 'Tap the screen to start the sound'; stage.onclick = () => { status.textContent = ''; stage.onclick = null; }; }; } catch (e) {}
+    client.on('user-published', async (u, type) => {
+      try { await client.subscribe(u, type); } catch (e) { return; } if (S.closed) return;
+      if (type === 'video' && u.videoTrack) { box.innerHTML = ''; u.videoTrack.play(box); status.textContent = ''; }
+      if (type === 'audio' && u.audioTrack) { u.audioTrack.play(); if (audioOnly) status.textContent = ''; }
+    });
+    client.on('user-unpublished', (u, type) => { if (S.closed) return; if (type === 'video') box.innerHTML = ''; status.textContent = 'The Goddess paused for a moment…'; });
+    client.on('connection-state-change', (cur) => { if (S.closed) return; if (cur === 'RECONNECTING') status.textContent = 'Reconnecting…'; });
+    await client.setClientRole('audience'); await client.join(String(LC().agoraAppId).trim(), channel, null, null);
+    await ref.delete().catch(() => {}); await ref.set({ username, joinedAt: ts() });
+    setTimeout(() => { if (!S.closed && status.textContent === 'Connecting…') status.textContent = 'Waiting for the Goddess’s phone… (she must keep her screen open)'; }, 10000);
   }
   async function joinRtc(stage, st) {
     dropViewer(); const cfg = LC(), ref = roomRef().collection('viewers').doc(user.uid), audioOnly = st.kind === 'audio';
@@ -735,11 +774,11 @@
     let mode = 'video'; const chips = el('div', 'gd-chips');
     const title = el('input', 'gd-field'); title.placeholder = 'Title, e.g. Late night with the Goddess'; title.maxLength = 80; title.style.marginTop = '0';
     const url = el('input', 'gd-field'); url.type = 'url'; url.placeholder = 'https://youtube.com/live/… (unlisted live link)'; url.style.marginTop = '0'; url.classList.add('hidden');
-    [['video', 'Video from this phone'], ['audio', 'Audio only'], ['link', 'Stream link (big audience)']].forEach(([k, l]) => { const c = el('button', 'gd-chip' + (k === mode ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { mode = k; $$('.gd-chip', chips).forEach((x) => x.classList.toggle('on', x === c)); url.classList.toggle('hidden', k !== 'link'); }; chips.appendChild(c); });
+    [['video', 'Video from this phone'], ['audio', 'Audio only']].concat(agoraOn() ? [['agora-video', 'Agora video (big audience)'], ['agora-audio', 'Agora audio (big audience)']] : []).concat([['link', 'Stream link (big audience)']]).forEach(([k, l]) => { const c = el('button', 'gd-chip' + (k === mode ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { mode = k; $$('.gd-chip', chips).forEach((x) => x.classList.toggle('on', x === c)); url.classList.toggle('hidden', k !== 'link'); }; chips.appendChild(c); });
     const go = el('button', 'gd-btn gd-gold', '● Go live now'); go.type = 'button'; go.style.padding = '14px';
     const err = el('div', 'gd-err');
     wrap.append(chips, title, url, go, err);
-    wrap.appendChild(el('div', 'gd-note', 'Phone live: keep this screen open and awake, do not switch apps, and plug in the charger. Only logged-in members can see or hear you. Best for about ' + LC().maxVideo + ' watching video or ' + LC().maxAudio + ' listening to audio. For all 100 at once, start an unlisted live on YouTube and use “Stream link”.'));
+    wrap.appendChild(el('div', 'gd-note', 'Phone live: keep this screen open and awake, do not switch apps, and plug in the charger. Only logged-in members can see or hear you. Best for about ' + LC().maxVideo + ' watching video or ' + LC().maxAudio + ' listening to audio. For all 100 at once, ' + (agoraOn() ? 'use “Agora video/audio” or ' : '') + 'start an unlisted live on YouTube and use “Stream link”.'));
     go.onclick = async () => {
       err.textContent = ''; go.disabled = true; go.textContent = 'Starting…';
       try { await goLive(mode, title.value.trim() || 'Live with the Goddess', url.value.trim()); }
@@ -753,6 +792,7 @@
       await statRef().set({ on: true, mode: 'link', kind: 'video', title, startedAt: ts(), beat: ts(), by: username });
       hostS = { link: true, url }; liveRoomUrl = url; updatePill(); forceLive(); return;
     }
+    if (mode === 'agora-video' || mode === 'agora-audio') return goLiveAgora(mode === 'agora-audio' ? 'audio' : 'video', title);
     if (!navigator.mediaDevices || !window.RTCPeerConnection) throw new Error('This browser cannot go live. Use Chrome on your phone.');
     const kind = mode === 'audio' ? 'audio' : 'video';
     const stream = await navigator.mediaDevices.getUserMedia(kind === 'audio' ? { audio: true } : { audio: { echoCancellation: true, noiseSuppression: true }, video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 24, max: 30 } } });
@@ -769,8 +809,32 @@
     stream.getTracks().forEach((t) => { t.onended = () => GD.toast('Your camera or microphone stopped. Tap End live and start again.'); });
     updatePill(); forceLive();
   }
+  const agoraCamCfg = (facing) => ({ facingMode: facing, encoderConfig: { width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: 24, bitrateMax: 1500 } });
+  async function goLiveAgora(kind, title) {
+    if (!agoraOn()) throw new Error('Agora is not set up yet. Add your Agora App ID in config.js.');
+    let A, client, mic, cam;
+    try {
+      A = await loadAgora(); client = A.createClient({ mode: 'live', codec: 'vp8' });
+      const channel = 'gd' + Array.from(crypto.getRandomValues(new Uint8Array(12))).map((b) => b.toString(16).padStart(2, '0')).join('');
+      await client.setClientRole('host'); await client.join(String(LC().agoraAppId).trim(), channel, null, null);
+      mic = await A.createMicrophoneAudioTrack({ AEC: true, ANS: true }); cam = kind === 'video' ? await A.createCameraVideoTrack(agoraCamCfg('user')) : null;
+      await client.publish(cam ? [mic, cam] : [mic]);
+      const olds = [].concat((await roomRef().collection('viewers').get()).docs, (await roomRef().collection('chat').get()).docs);
+      for (let i = 0; i < olds.length; i += 400) { const b = Live.db.batch(); olds.slice(i, i + 400).forEach((d) => b.delete(d.ref)); await b.commit(); }
+      await roomRef().set({ mode: 'agora', kind, title, channel, startedAt: ts(), by: username });
+      await statRef().set({ on: true, mode: 'agora', kind, title, startedAt: ts(), beat: ts(), by: username });
+      const h = hostS = { agora: true, client, mic, cam, kind, facing: 'user', peers: {}, n: 0 };
+      h.timer = setInterval(() => statRef().update({ beat: ts() }).catch(() => {}), 20000);
+      h.unsub = roomRef().collection('viewers').onSnapshot((s) => { h.n = s.size; hostStats(); }, () => {});
+      try { if (navigator.wakeLock) h.wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+      updatePill(); forceLive();
+    } catch (e) {
+      try { mic && mic.close(); } catch (x) {} try { cam && cam.close(); } catch (x) {} try { client && client.leave(); } catch (x) {}
+      throw new Error(agoraMsg(e));
+    }
+  }
   function hostViewers(s) {
-    const h = hostS; if (!h || h.link) return; const ids = new Set();
+    const h = hostS; if (!h || h.link || h.agora) return; const ids = new Set();
     s.forEach((d) => {
       const id = d.id, v = d.data({ serverTimestamps: 'estimate' }); ids.add(id); const j = tms(v.joinedAt); let p = h.peers[id];
       if (p && j && p.j !== j) { closePeer(id); p = null; }
@@ -793,13 +857,14 @@
   }
   function closePeer(id) { const h = hostS; if (!h || !h.peers[id]) return; try { h.peers[id].pc && h.peers[id].pc.close(); } catch (e) {} delete h.peers[id]; hostStats(); }
   function hostStats() {
-    const h = hostS; if (!h || !h.statEl) return; const n = Object.keys(h.peers).filter((k) => h.peers[k].pc && h.peers[k].pc.connectionState === 'connected').length, w = Object.keys(h.peers).filter((k) => h.peers[k].pc).length;
+    const h = hostS; if (!h || !h.statEl) return; if (h.agora) { h.statEl.textContent = '● LIVE (Agora) · ' + h.n + ' watching'; return; } const n = Object.keys(h.peers).filter((k) => h.peers[k].pc && h.peers[k].pc.connectionState === 'connected').length, w = Object.keys(h.peers).filter((k) => h.peers[k].pc).length;
     h.statEl.textContent = '● LIVE · ' + n + ' watching' + (w > n ? ' (' + (w - n) + ' connecting)' : '') + ' · max ' + h.max;
   }
   function paintHost() {
     const h = hostS, wrap = el('div', 'gd-livepad'); liveBox.appendChild(wrap);
     const end = el('button', 'gd-btn gd-danger', '■ End live'); end.type = 'button'; end.onclick = () => { if (confirm('End the live for everyone?')) endLive(); };
     if (h.link) { wrap.append(el('div', 'gd-note', 'Your stream link is shown to logged-in members: ' + h.url), end); liveChat(wrap); return; }
+    if (h.agora) return paintHostAgora(wrap, end);
     const stage = el('div', 'gd-stage'); wrap.appendChild(stage);
     if (h.kind === 'video') { const v = document.createElement('video'); v.className = 'gd-vid gd-self'; v.muted = true; v.playsInline = true; v.autoplay = true; v.srcObject = h.stream; stage.appendChild(v); v.play().catch(() => {}); }
     else { const eq = el('div', 'gd-eq'); eq.innerHTML = '<i></i><i></i><i></i><i></i><i></i>'; stage.appendChild(eq); }
@@ -810,10 +875,48 @@
     if (h.kind === 'video') {
       const cam = el('button', 'gd-btn gd-sm', '📷 Camera off'); cam.type = 'button'; cam.onclick = () => { const t = h.stream.getVideoTracks(); const on = !(t[0] && t[0].enabled); t.forEach((x) => (x.enabled = on)); cam.textContent = on ? '📷 Camera off' : '📷 Camera on'; };
       const flip = el('button', 'gd-btn gd-sm', '🔄 Flip camera'); flip.type = 'button'; flip.onclick = async () => {
-        try { const nf = h.facing === 'user' ? 'environment' : 'user'; const ns = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nf }, width: { ideal: 720 }, height: { ideal: 1280 } } }); const nt = ns.getVideoTracks()[0];
-          h.stream.getVideoTracks().forEach((t) => { t.stop(); h.stream.removeTrack(t); }); h.stream.addTrack(nt); h.facing = nf;
-          Object.keys(h.peers).forEach((k) => { const pc = h.peers[k].pc; if (pc) pc.getSenders().forEach((sn) => { if (sn.track && sn.track.kind === 'video') sn.replaceTrack(nt); }); });
-          const v = $('.gd-self', stage); if (v) v.srcObject = h.stream; } catch (e) { GD.toast('Could not switch the camera.'); }
+        if (flip.disabled) return; flip.disabled = true;
+        const nf = h.facing === 'user' ? 'environment' : 'user';
+        const old = h.stream.getVideoTracks(); const wasOn = !old[0] || old[0].enabled;
+        old.forEach((t) => { try { t.stop(); } catch (e) {} });
+        const tries = [{ facingMode: { exact: nf } }, { facingMode: nf }, { facingMode: { ideal: nf } }];
+        let nt = null;
+        for (let i = 0; i < tries.length && !nt; i++) {
+          try { const ns = await navigator.mediaDevices.getUserMedia({ video: tries[i], audio: false }); nt = ns.getVideoTracks()[0]; } catch (e) {}
+        }
+        if (!nt) { try { const ns = await navigator.mediaDevices.getUserMedia({ video: { facingMode: h.facing }, audio: false }); nt = ns.getVideoTracks()[0]; GD.toast('This phone would not switch cameras.'); } catch (e) { GD.toast('Camera could not restart. End live and start again.'); flip.disabled = false; return; } }
+        else h.facing = nf;
+        nt.enabled = wasOn;
+        old.forEach((t) => { try { h.stream.removeTrack(t); } catch (e) {} });
+        h.stream.addTrack(nt);
+        Object.keys(h.peers).forEach((k) => { const pc = h.peers[k].pc; if (pc) pc.getSenders().forEach((sn) => { if (sn.track && sn.track.kind === 'video') { try { sn.replaceTrack(nt); } catch (e) {} } }); });
+        const v = $('.gd-self', stage); if (v) { v.srcObject = null; v.srcObject = h.stream; v.play && v.play().catch(() => {}); }
+        flip.disabled = false;
+      };
+      row.append(cam, flip);
+    }
+    row.appendChild(end); wrap.appendChild(row); liveChat(wrap);
+  }
+  function paintHostAgora(wrap, end) {
+    const h = hostS, stage = el('div', 'gd-stage'); wrap.appendChild(stage);
+    const box = el('div', 'gd-agbox gd-agself'); box.style.cssText = h.kind === 'video' ? 'width:100%;height:62vh;background:#000' : 'min-height:60px'; stage.appendChild(box);
+    if (h.kind === 'video') h.cam.play(box); else { const eq = el('div', 'gd-eq'); eq.innerHTML = '<i></i><i></i><i></i><i></i><i></i>'; stage.appendChild(eq); }
+    h.statEl = el('div', 'gd-note'); h.statEl.style.color = '#fca5a5'; wrap.appendChild(h.statEl); hostStats();
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+    const mic = el('button', 'gd-btn gd-sm', '🎤 Mute'); mic.type = 'button';
+    mic.onclick = async () => { const on = !h.mic.enabled; await h.mic.setEnabled(on); mic.textContent = on ? '🎤 Mute' : '🔇 Unmute'; };
+    row.appendChild(mic);
+    if (h.kind === 'video') {
+      const cam = el('button', 'gd-btn gd-sm', '📷 Camera off'); cam.type = 'button';
+      cam.onclick = async () => { const on = !h.cam.enabled; await h.cam.setEnabled(on); cam.textContent = on ? '📷 Camera off' : '📷 Camera on'; };
+      const flip = el('button', 'gd-btn gd-sm', '🔄 Flip camera'); flip.type = 'button';
+      flip.onclick = async () => {
+        if (flip.disabled) return; flip.disabled = true; const A = window.AgoraRTC, nf = h.facing === 'user' ? 'environment' : 'user', wasOn = h.cam.enabled;
+        try { await h.client.unpublish([h.cam]); } catch (e) {} try { h.cam.stop(); h.cam.close(); } catch (e) {}
+        let nc = null, got = nf;
+        try { nc = await A.createCameraVideoTrack(agoraCamCfg(nf)); } catch (e) { got = h.facing; try { nc = await A.createCameraVideoTrack(agoraCamCfg(h.facing)); GD.toast('This phone would not switch cameras.'); } catch (e2) { GD.toast('Camera could not restart. End live and start again.'); flip.disabled = false; return; } }
+        try { if (!wasOn) await nc.setEnabled(false); await h.client.publish([nc]); } catch (e) { GD.toast('Could not send the new camera. End live and start again.'); }
+        h.cam = nc; h.facing = got; box.innerHTML = ''; nc.play(box); flip.disabled = false;
       };
       row.append(cam, flip);
     }
@@ -822,6 +925,7 @@
   async function endLive() {
     const h = hostS; if (!h) return; hostS = null; clearInterval(h.timer); try { h.unsub && h.unsub(); } catch (e) {}
     Object.keys(h.peers || {}).forEach((k) => { try { h.peers[k].pc && h.peers[k].pc.close(); } catch (e) {} });
+    if (h.agora) { try { h.mic && h.mic.close(); } catch (e) {} try { h.cam && h.cam.close(); } catch (e) {} try { h.client && h.client.leave(); } catch (e) {} }
     try { h.stream && h.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); } catch (e) {} try { h.wake && h.wake.release(); } catch (e) {}
     try { await statRef().set({ on: false, endedAt: ts(), by: username }); } catch (e) { GD.toast('Could not update the live status. Check your connection.'); }
     try { const vs = await roomRef().collection('viewers').get(); const b = Live.db.batch(); vs.docs.forEach((d) => b.delete(d.ref)); await b.commit(); } catch (e) {}
