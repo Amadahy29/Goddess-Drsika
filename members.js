@@ -622,7 +622,7 @@
       document.head.appendChild(sc);
     });
   }
-  const agoraMsg = (e) => { const m = (e && (e.code || e.message)) || ''; if (/NotAllowed|PERMISSION/i.test(String(e && e.name) + m)) return 'Allow the camera and microphone when the browser asks, then try again.'; if (/NotFound|DEVICE_NOT_FOUND/i.test(String(e && e.name) + m)) return 'No camera or microphone found.'; if (/INVALID_VENDOR_KEY|CAN_NOT_GET_GATEWAY|DYNAMIC_KEY|INVALID_OPERATION|OPERATION_ABORTED/i.test(m) && /VENDOR|GATEWAY|KEY/i.test(m)) return 'Agora refused the App ID. In the Agora Console, open your project and make sure it uses the App ID only (no certificate), and that the App ID in config.js is exact.'; return 'Agora live could not start: ' + ((e && (e.message || e.code)) || 'unknown error'); };
+  const agoraMsg = (e) => { const m = (e && (e.code || e.message)) || ''; if (/NotAllowed|PERMISSION/i.test(String(e && e.name) + m)) return 'Allow the camera and microphone when the browser asks, then try again.'; if (/NotFound|DEVICE_NOT_FOUND/i.test(String(e && e.name) + m)) return 'No camera or microphone found.'; if (/INVALID_VENDOR_KEY|CAN_NOT_GET_GATEWAY|DYNAMIC_KEY|TOKEN|INVALID_OPERATION|OPERATION_ABORTED/i.test(m) && /VENDOR|GATEWAY|KEY|TOKEN/i.test(m)) return 'Agora refused to let us in. Check that the App ID in config.js is exact, that the channel name matches the one you typed in the Console, and that the temp token is fresh (not expired) and was made for the same channel.'; return 'Agora live could not start: ' + ((e && (e.message || e.code)) || 'unknown error'); };
   let liveSt = null, hostS = null, viewerS = null, repaintLive = null, liveBox = null, liveSig = null, chatUnsub = null, pendingTab = null;
   const roomRef = () => Live.db.collection('liveRoom').doc('now');
   const statRef = () => Live.db.collection('liveStatus').doc('now');
@@ -724,7 +724,7 @@
     const box = el('div', 'gd-agbox'); box.style.cssText = audioOnly ? 'min-height:60px' : 'width:100%;height:62vh;background:#000'; stage.appendChild(box);
     if (audioOnly) { const eq = el('div', 'gd-eq'); eq.innerHTML = '<i></i><i></i><i></i><i></i><i></i>'; stage.appendChild(eq); }
     const status = el('div', 'gd-statline', 'Connecting…'); stage.appendChild(status);
-    const A = await loadAgora(); const rd = await roomRef().get(); const channel = rd.exists && rd.data().channel;
+    const A = await loadAgora(); const rd = await roomRef().get(); const room = rd.exists ? rd.data() : {}, channel = room.channel, token = room.token || null;
     if (!channel) throw new Error('The live room is not ready yet.');
     const client = A.createClient({ mode: 'live', codec: 'vp8' }), ref = roomRef().collection('viewers').doc(user.uid);
     const S = viewerS = { agora: true, client, ref, media: box, closed: false };
@@ -736,7 +736,7 @@
     });
     client.on('user-unpublished', (u, type) => { if (S.closed) return; if (type === 'video') box.innerHTML = ''; status.textContent = 'The Goddess paused for a moment…'; });
     client.on('connection-state-change', (cur) => { if (S.closed) return; if (cur === 'RECONNECTING') status.textContent = 'Reconnecting…'; });
-    await client.setClientRole('audience'); await client.join(String(LC().agoraAppId).trim(), channel, null, null);
+    await client.setClientRole('audience'); await client.join(String(LC().agoraAppId).trim(), channel, token, null);
     await ref.delete().catch(() => {}); await ref.set({ username, joinedAt: ts() });
     setTimeout(() => { if (!S.closed && status.textContent === 'Connecting…') status.textContent = 'Waiting for the Goddess’s phone… (she must keep her screen open)'; }, 10000);
   }
@@ -773,26 +773,31 @@
     const wrap = el('div', 'gd-livepad'); liveBox.appendChild(wrap); const h = el('div', 'gd-h', 'Go live for members'); h.style.marginTop = '0'; wrap.appendChild(h);
     let mode = 'video'; const chips = el('div', 'gd-chips');
     const title = el('input', 'gd-field'); title.placeholder = 'Title, e.g. Late night with the Goddess'; title.maxLength = 80; title.style.marginTop = '0';
+    const agBox = el('div'); agBox.classList.add('hidden');
+    const agCh = el('input', 'gd-field'); agCh.placeholder = 'Channel name (same as in Agora Console), e.g. drsika'; agCh.maxLength = 60; agCh.autocapitalize = 'off'; agCh.style.marginTop = '0';
+    const agTok = el('input', 'gd-field'); agTok.placeholder = 'Temp token from Agora Console (long text)'; agTok.autocapitalize = 'off'; agTok.autocomplete = 'off'; agTok.spellcheck = false;
+    try { agCh.value = localStorage.getItem('gd-ag-ch') || ''; } catch (e) {}
+    agBox.append(agCh, agTok, el('div', 'gd-note', 'In the Agora Console open your project, tap Generate Temp Token, type the same channel name, copy the token and paste it here. Tokens expire, so make a fresh one before each live.'));
     const url = el('input', 'gd-field'); url.type = 'url'; url.placeholder = 'https://youtube.com/live/… (unlisted live link)'; url.style.marginTop = '0'; url.classList.add('hidden');
-    [['video', 'Video from this phone'], ['audio', 'Audio only']].concat(agoraOn() ? [['agora-video', 'Agora video (big audience)'], ['agora-audio', 'Agora audio (big audience)']] : []).concat([['link', 'Stream link (big audience)']]).forEach(([k, l]) => { const c = el('button', 'gd-chip' + (k === mode ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { mode = k; $$('.gd-chip', chips).forEach((x) => x.classList.toggle('on', x === c)); url.classList.toggle('hidden', k !== 'link'); }; chips.appendChild(c); });
+    [['video', 'Video from this phone'], ['audio', 'Audio only']].concat(agoraOn() ? [['agora-video', 'Agora video (big audience)'], ['agora-audio', 'Agora audio (big audience)']] : []).concat([['link', 'Stream link (big audience)']]).forEach(([k, l]) => { const c = el('button', 'gd-chip' + (k === mode ? ' on' : ''), l); c.type = 'button'; c.onclick = () => { mode = k; $$('.gd-chip', chips).forEach((x) => x.classList.toggle('on', x === c)); url.classList.toggle('hidden', k !== 'link'); agBox.classList.toggle('hidden', k.indexOf('agora') !== 0); }; chips.appendChild(c); });
     const go = el('button', 'gd-btn gd-gold', '● Go live now'); go.type = 'button'; go.style.padding = '14px';
     const err = el('div', 'gd-err');
-    wrap.append(chips, title, url, go, err);
+    wrap.append(chips, title, url, agBox, go, err);
     wrap.appendChild(el('div', 'gd-note', 'Phone live: keep this screen open and awake, do not switch apps, and plug in the charger. Only logged-in members can see or hear you. Best for about ' + LC().maxVideo + ' watching video or ' + LC().maxAudio + ' listening to audio. For all 100 at once, ' + (agoraOn() ? 'use “Agora video/audio” or ' : '') + 'start an unlisted live on YouTube and use “Stream link”.'));
     go.onclick = async () => {
       err.textContent = ''; go.disabled = true; go.textContent = 'Starting…';
-      try { await goLive(mode, title.value.trim() || 'Live with the Goddess', url.value.trim()); }
+      try { try { localStorage.setItem('gd-ag-ch', agCh.value.trim()); } catch (e) {} await goLive(mode, title.value.trim() || 'Live with the Goddess', url.value.trim(), { channel: agCh.value, token: agTok.value }); }
       catch (e) { console.warn(e); err.textContent = e && e.name === 'NotAllowedError' ? 'Allow the camera and microphone when the browser asks, then try again.' : e && e.name === 'NotFoundError' ? 'No camera or microphone found.' : (e && e.message) || 'Could not start the live.'; go.disabled = false; go.textContent = '● Go live now'; }
     };
   }
-  async function goLive(mode, title, url) {
+  async function goLive(mode, title, url, ag) {
     if (mode === 'link') {
       if (!ytId(url) && !safeUrl(url)) throw new Error('Paste the https:// link of your live stream.');
       await roomRef().set({ mode: 'link', kind: 'video', title, url, startedAt: ts(), by: username });
       await statRef().set({ on: true, mode: 'link', kind: 'video', title, startedAt: ts(), beat: ts(), by: username });
       hostS = { link: true, url }; liveRoomUrl = url; updatePill(); forceLive(); return;
     }
-    if (mode === 'agora-video' || mode === 'agora-audio') return goLiveAgora(mode === 'agora-audio' ? 'audio' : 'video', title);
+    if (mode === 'agora-video' || mode === 'agora-audio') return goLiveAgora(mode === 'agora-audio' ? 'audio' : 'video', title, ag);
     if (!navigator.mediaDevices || !window.RTCPeerConnection) throw new Error('This browser cannot go live. Use Chrome on your phone.');
     const kind = mode === 'audio' ? 'audio' : 'video';
     const stream = await navigator.mediaDevices.getUserMedia(kind === 'audio' ? { audio: true } : { audio: { echoCancellation: true, noiseSuppression: true }, video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 24, max: 30 } } });
@@ -810,18 +815,19 @@
     updatePill(); forceLive();
   }
   const agoraCamCfg = (facing) => ({ facingMode: facing, encoderConfig: { width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: 24, bitrateMax: 1500 } });
-  async function goLiveAgora(kind, title) {
+  async function goLiveAgora(kind, title, ag) {
+    ag = ag || {}; const channel = String(ag.channel || '').trim(), token = String(ag.token || '').trim() || null;
+    if (!channel) throw new Error('Type the channel name you used in the Agora Console.');
     if (!agoraOn()) throw new Error('Agora is not set up yet. Add your Agora App ID in config.js.');
     let A, client, mic, cam;
     try {
       A = await loadAgora(); client = A.createClient({ mode: 'live', codec: 'vp8' });
-      const channel = 'gd' + Array.from(crypto.getRandomValues(new Uint8Array(12))).map((b) => b.toString(16).padStart(2, '0')).join('');
-      await client.setClientRole('host'); await client.join(String(LC().agoraAppId).trim(), channel, null, null);
+      await client.setClientRole('host'); await client.join(String(LC().agoraAppId).trim(), channel, token, null);
       mic = await A.createMicrophoneAudioTrack({ AEC: true, ANS: true }); cam = kind === 'video' ? await A.createCameraVideoTrack(agoraCamCfg('user')) : null;
       await client.publish(cam ? [mic, cam] : [mic]);
       const olds = [].concat((await roomRef().collection('viewers').get()).docs, (await roomRef().collection('chat').get()).docs);
       for (let i = 0; i < olds.length; i += 400) { const b = Live.db.batch(); olds.slice(i, i + 400).forEach((d) => b.delete(d.ref)); await b.commit(); }
-      await roomRef().set({ mode: 'agora', kind, title, channel, startedAt: ts(), by: username });
+      await roomRef().set({ mode: 'agora', kind, title, channel, token: token || '', startedAt: ts(), by: username });
       await statRef().set({ on: true, mode: 'agora', kind, title, startedAt: ts(), beat: ts(), by: username });
       const h = hostS = { agora: true, client, mic, cam, kind, facing: 'user', peers: {}, n: 0 };
       h.timer = setInterval(() => statRef().update({ beat: ts() }).catch(() => {}), 20000);
